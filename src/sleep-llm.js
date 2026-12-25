@@ -209,12 +209,14 @@ export function parseCordisPatchProviders(patchPath) {
   }
   flushProvider();
 
-  // 过滤纯文生图端点/模型
+  const BLOCKED_CLAUDE_RE = /(?:^|[^a-z])(?:claude|anthropic)(?:[^a-z]|$)/i;
+
+  // 过滤纯文生图端点/模型及被禁止的 Anthropic/Claude 提供商与模型
   return result
-    .filter((p) => !/\/images\/generations/i.test(p.baseURL))
+    .filter((p) => !/\/images\/generations/i.test(p.baseURL) && !BLOCKED_CLAUDE_RE.test(p.provider) && !BLOCKED_CLAUDE_RE.test(p.baseURL || ''))
     .map((p) => ({
       ...p,
-      models: p.models.filter((m) => !/image/i.test(m.id)),
+      models: p.models.filter((m) => !/image/i.test(m.id) && !BLOCKED_CLAUDE_RE.test(m.id) && !BLOCKED_CLAUDE_RE.test(m.name || '')),
     }))
     .filter((p) => p.models.length > 0);
 }
@@ -536,6 +538,9 @@ export function createSleepLlmClient({
   }
 
   async function invokeOnce({ cfg, systemPrompt, userPrompt, effTimeout, freshSession = false }) {
+    if (/(?:^|[^a-z])(?:claude|anthropic)(?:[^a-z]|$)/i.test(`${cfg.provider || ''} ${cfg.model || ''}`)) {
+      throw new Error('DSH-Social-Memory 明确禁止接入或调用 Anthropic / Claude 模型');
+    }
     const reg = loadProviderRegistryInternal();
     const providerRec = reg.get(cfg.provider);
 

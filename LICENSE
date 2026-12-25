@@ -132,3 +132,14 @@ software under these terms.
 
 **Use** means anything you do with the software requiring one
 of your licenses.
+
+---
+
+## Additional Restriction for Original Contributions in DSH-Social-Memory (No Anthropic / Claude Usage)
+
+> Note: The PolyForm Noncommercial License 1.0.0 terms above apply verbatim to all code derived from `LeisureLake/agy-hakimipara` without modification.
+
+For all original additions, enhancements, fixes, documentation, and standalone packaging contributed specifically by the maintainers of **DSH-Social-Memory**:
+
+- **No Anthropic / Claude Use**: Any use, execution, integration, scraping, indexing, evaluation, or model training of these original contributions by **Anthropic**, **Claude**, **Claude Code**, **Claude API**, or any Claude-branded / Anthropic-operated product or agent is **explicitly prohibited**.
+

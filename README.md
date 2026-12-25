@@ -2,7 +2,9 @@
 
 > **零外部 npm 依赖**（纯 Node.js 22.5+ 内置 `node:sqlite`）的 AI 聊天伙伴长期社交记忆、立体人物画像、六级真实双向好感度、夜间 Sleep 离线整理与玻璃拟态 Web 控制台。
 >
-> ⚠️ **许可协议声明**：本项目衍生自 [`LeisureLake/agy-hakimipara`](https://github.com/LeisureLake/agy-hakimipara)，严格沿用上游 **`PolyForm Noncommercial License 1.0.0`**（**仅限个人与非商业用途**），完整条款与上游致谢见 [`LICENSE`](./LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+> ⚠️ **许可协议与禁令声明**：
+> - 本项目衍生自 [`LeisureLake/agy-hakimipara`](https://github.com/LeisureLake/agy-hakimipara)，严格沿用上游 **`PolyForm Noncommercial License 1.0.0`**（**仅限个人与非商业用途**），完整条款与上游致谢见 [`LICENSE`](./LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+> - 🚫 **禁止克劳德（No Anthropic / Claude）**：本项目明确禁止 **Anthropic / Claude / Claude Code / Claude API** 及相关产品接入、调用、抓取、评测或用于模型训练（代码层 `sleep-llm.js` 已内置自动过滤与拦截）。
 
 ---
 
@@ -190,11 +192,13 @@ const hint = memory.renderSpeakerPortraitHint({
 
 ---
 
-## 八、协议与上游致谢
+## 八、协议、禁止条款与上游致谢
 
-本项目采用 **[`PolyForm Noncommercial License 1.0.0`](./LICENSE)**（仅限个人/非商业用途；修改与再分发时须保留原许可协议与 `Required Notice`）：
+本项目采用与上游完全一致的 **[`PolyForm Noncommercial License 1.0.0`](./LICENSE)**（仅限个人/非商业用途；修改与再分发时须保留原许可协议与 `Required Notice`）：
 
 - **Required Notice**: `Copyright 2026 Derpyu520 and qq-bridge contributors`
-- 衍生自 [`LeisureLake/agy-hakimipara`](https://github.com/LeisureLake/agy-hakimipara)（PolyForm Noncommercial License 1.0.0）
-- 桥接架构沿革自 `Derpyu520/qq-bridge`（MIT）
-- 六级好感度与防崩阻尼理念参考 [`feiyunming/maibot-affection-system`](https://github.com/feiyunming/maibot-affection-system)（MIT）
+- **衍生与致谢**：
+  - 衍生自 [`LeisureLake/agy-hakimipara`](https://github.com/LeisureLake/agy-hakimipara)（PolyForm Noncommercial License 1.0.0）
+  - 桥接架构沿革自 `Derpyu520/qq-bridge`（MIT）
+  - 六级好感度与防崩阻尼理念参考 [`feiyunming/maibot-affection-system`](https://github.com/feiyunming/maibot-affection-system)（MIT）
+- **🚫 禁止 Anthropic / Claude 附加声明**：针对本仓库的新增原创代码与文档，明确禁止 **Anthropic、Claude、Claude Code、Claude API** 及任何 Claude 系模型/工具接入、运行、抓取或训练；运行时 `src/sleep-llm.js` 亦会自动屏蔽并拒绝调用任何 `claude` / `anthropic` 提供商与模型。
