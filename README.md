@@ -196,6 +196,7 @@ const hint = memory.renderSpeakerPortraitHint({
 - **修复 `interaction_count` 恒为 0**：`recordEvent` 统一兼容 `atBot` 与 `isDirectToBot`，并自动识别私聊与 3 分钟内同场接话。
 - **修复未整理消息被提前裁剪**：`raw_events` 裁剪新增 `memory_watermarks` 保护。
 - **支持可配置第一人称记忆口吻**：新增 `voiceGuide` / `voiceExamples` 配置项，开箱即用且零改代码适配任意角色人设。
+- **模块化存储架构解耦**：将原 311 KB 单文件 `src/memory-sqlite.js` 拆分为 `src/sqlite/` 下 11 个单一职责子模块（`utils` / `schema` / `identity` / `events-history` / `facts-embeddings` / `affection` / `profiles` / `retrieval` / `wiki-dlq` / `sleep` / `analytics-backfill`），保留原入口 100% 向后兼容。
 
 ---
 

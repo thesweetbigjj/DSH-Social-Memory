@@ -1,8 +1,8 @@
 /**
- * Sleep 夜间整理与画像/好感 LLM 引擎 + 可切换模型管理器 (src/hakimi-memory/sleep-llm.js)
+ * Sleep 夜间整理与画像/好感 LLM 引擎 + 可切换模型管理器 (src/sleep-llm.js)
  *
  * 特性：
- * 1. 自动发现 DSH 桌面配置 (cordis.patch.yml) 与 9-qq-bridge/config.json 中的全部可用 Provider/Model；
+ * 1. 自动发现 DSH 桌面配置 (cordis.patch.yml) 与本地 config.json 中的全部可用 Provider/Model；
  * 2. 支持在控制台随时切换 Sleep 整理模型并持久化至 state/hakimi-sleep-model.json（默认 qwen-token-plan-cn / deepseek-v4.1-flash-1017）；
  * 3. 双通道调用：具备本地 baseURL + Key（或本机服务如 qwen4-local）时直连 OpenAI 兼容接口；
  *    DSH 托管密钥的 Provider（如 qwen-token-plan-cn / deepseek-official）自动经由 bridge 提供的专用 DSH 后台整理会话执行；

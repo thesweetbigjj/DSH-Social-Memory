@@ -12,7 +12,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
-import { createSqliteMemoryEngine } from '../src/memory-sqlite.js';
+import {
+  MEMORY_SCHEMA_VERSION,
+  buildCjkFtsTerms,
+  filterEventsWithAntiFeedbackFirewall,
+  passesMemoryQualityGate,
+  cosineSimilarity,
+  extractMemberFactsFromTexts,
+  sanitizeDisplayName,
+  createSqliteMemoryEngine,
+} from '../src/memory-sqlite.js';
 import { createSleepLlmClient, buildFirstPersonVoiceGuide } from '../src/sleep-llm.js';
 import { createHakimiMemoryRuntime } from '../src/index.js';
 import { runColdBackup } from '../scripts/backup-memory.mjs';
@@ -370,6 +379,121 @@ test('T7: 热备份工具 (createHotBackup + scripts/backup-memory.mjs) 完整�
     }
   } finally {
     runtime.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('T8: 模块化拆分兼容验收（src/sqlite/* 11 大子域与全部导出接口端到端打通）', async () => {
+  assert.equal(MEMORY_SCHEMA_VERSION, 3);
+  assert.ok(buildCjkFtsTerms('深夜自习室 SQLite 索引').includes('自习'));
+  assert.equal(passesMemoryQualityGate('这是一条合法且完整的长期事实测试内容'), true);
+  assert.equal(passesMemoryQualityGate('哈哈'), false);
+  assert.ok(cosineSimilarity([1, 0], [1, 0]) > 0.99);
+  assert.equal(sanitizeDisplayName('  测试群友\u0000  '), '测试群友');
+  const fw = filterEventsWithAntiFeedbackFirewall([{ text: '普通消息', isSelf: false }]);
+  assert.ok(Array.isArray(fw.events) && fw.events.length === 1);
+  assert.ok(Array.isArray(extractMemberFactsFromTexts(['我喜欢喝冰美式和写代码'])));
+
+  const dir = makeTempDir();
+  const engine = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => '10000001' });
+  try {
+    const baseTs = Date.now() - 600_000;
+    // identity + affection config
+    const affCfg = engine.getAffectionConfig();
+    assert.equal(typeof affCfg.enabled, 'boolean', 'getAffectionConfig 应返回有效配置');
+    const updatedCfg = engine.setAffectionConfig({ maxStepGain: 30 });
+    assert.equal(updatedCfg.maxStepGain, 30, 'setAffectionConfig 应更新配置并返回副本');
+
+    // events-history
+    engine.recordEvent({
+      scope: 'group:300001',
+      groupId: '300001',
+      userId: '30000002',
+      nickname: '模块测试员',
+      text: '今天把 311KB 单文件拆成了清晰的子模块，检索超顺手！',
+      isSelf: false,
+      atBot: true,
+      ts: baseTs,
+    });
+    const histSearch = engine.searchHistory({ scope: 'group:300001', query: '子模块', limit: 5 });
+    assert.ok(histSearch.ok && histSearch.items.length >= 1, 'searchHistory 应命中刚写入的消息');
+    const histCtx = engine.getHistoryContext({ scope: 'group:300001', eventId: histSearch.items[0].id, before: 2, after: 2 });
+    assert.ok(histCtx.ok && histCtx.items.length >= 1, 'getHistoryContext 应返回上下文窗口');
+    const histPage = engine.listHistoryPage({ scope: 'group:300001', limit: 10 });
+    assert.ok(histPage.ok && histPage.items.length >= 1, 'listHistoryPage 应返回分页消息');
+
+    // facts-embeddings + retrieval
+    const f1 = engine.addFact({
+      scope: 'group:300001',
+      category: '架构',
+      content: '核心存储引擎按职责拆分为 src/sqlite/ 下 11 个子模块。',
+      importance: 4,
+    });
+    assert.ok(f1.ok && f1.id > 0, 'addFact 应成功');
+    const embOk = engine.upsertFactEmbedding({ factId: f1.id, model: 'test-vec', vector: [0.6, 0.8, 0, 0] });
+    assert.equal(embOk, true, 'upsertFactEmbedding 应成功');
+    const embStats = engine.getEmbeddingStats('test-vec');
+    assert.ok(embStats.embeddedFacts >= 1, 'getEmbeddingStats 应统计已嵌入事实');
+    const explained = engine.explainRecall({ scope: 'group:300001', query: '子模块', limit: 5 });
+    assert.ok(explained.ok && Array.isArray(explained.selected) && explained.selected.length >= 1, 'explainRecall 应返回候选打分明细');
+    const asyncHits = await engine.recallAsync({
+      scope: 'group:300001',
+      query: '子模块',
+      limit: 5,
+      embedFn: async () => [0.6, 0.8, 0, 0],
+    });
+    assert.ok(asyncHits.length >= 1, 'recallAsync 应返回混合召回结果');
+
+    // profiles + relations + group memory + consolidation
+    const relRes = engine.upsertRelation({
+      scope: 'group:300001',
+      ownerUid: '10000001',
+      targetUid: '30000002',
+      targetName: '模块测试员',
+      relation: '代码搭子',
+      note: '一起做架构重构',
+    });
+    assert.ok(relRes.ok, 'upsertRelation 应成功');
+    assert.equal(engine.saveGroupMemory({ scope: 'group:300001', summary: '测试群专注于零依赖重构。' }), true);
+    const gDetail = engine.getGroupDetail('group:300001');
+    assert.ok(gDetail.ok && gDetail.summary.includes('零依赖重构'), 'getGroupDetail 应返回群记忆');
+    const mDetail = engine.getMemberDetail({ groupId: '300001', userId: '30000002' });
+    assert.ok(mDetail.ok && mDetail.profile, 'getMemberDetail 应返回成员立体画像');
+    const bundle = engine.collectMemberContextBundle({ groupId: '300001', userId: '30000002', limit: 10 });
+    assert.ok(bundle && Array.isArray(bundle.ownEvents), 'collectMemberContextBundle 应成功');
+    const cons = engine.consolidateMember({ groupId: '300001', userId: '30000002' });
+    assert.ok(cons && cons.ok, 'consolidateMember 本地规则整理应成功');
+
+    // wiki-dlq + watermarks + conflicts
+    const wikiBuilt = engine.rebuildWikiPages({ maxPages: 10 });
+    assert.ok(typeof wikiBuilt === 'number' && wikiBuilt >= 0, 'rebuildWikiPages 应返回生成页数');
+    const wikiList = engine.listWikiPages({ scope: 'group:300001', limit: 10 });
+    assert.ok(Array.isArray(wikiList), 'listWikiPages 应返回数组');
+    const dlqEnq = engine.enqueueDlq({ taskType: 'sleep_scope', scope: 'group:300001', error: 'unit_test_dlq' });
+    assert.ok(dlqEnq.ok && dlqEnq.id > 0, 'enqueueDlq 应成功');
+    assert.ok(engine.getDlqStats().pending >= 1, 'getDlqStats 应计入待重放任务');
+    assert.equal(engine.discardDlqItem(dlqEnq.id), true, 'discardDlqItem 应成功');
+    assert.ok(Array.isArray(engine.listWatermarks({ limit: 10 })), 'listWatermarks 应返回数组');
+    assert.ok(Array.isArray(engine.listConflicts({ limit: 10 })), 'listConflicts 应返回数组');
+
+    // analytics-backfill + sleep flushBacklog
+    const ov = engine.getOverview({ groupId: '300001', scope: 'group:300001' });
+    assert.ok(ov && ov.ok && ov.counts && ov.counts.l1 >= 1, 'getOverview 应返回完整统计');
+    const arc = engine.getArchiveIndex({ scope: 'group:300001' });
+    assert.ok(arc && typeof arc === 'object', 'getArchiveIndex 应返回归档索引');
+    const graph = engine.getStarMapGraph({ groupId: '300001', scope: 'group:300001' });
+    assert.ok(graph && Array.isArray(graph.nodes) && Array.isArray(graph.edges), 'getStarMapGraph 应返回节点与边');
+    const bf = engine.backfillFromSocialV2({
+      'group:300002': {
+        recentMessages: [{ sender: '回填路人', userId: '30000099', text: '测试回填消息', isSelf: false }],
+        activeTopics: [{ text: '旧版迁移兼容主题' }],
+      },
+    });
+    assert.ok(bf && typeof bf === 'object', 'backfillFromSocialV2 应正常运行');
+    const fb = engine.flushBacklog();
+    assert.ok(fb && typeof fb === 'object', 'flushBacklog 应正常运行');
+  } finally {
+    engine.close();
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });

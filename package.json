@@ -6,7 +6,7 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check src/index.js && node --check src/memory-sqlite.js && node --check src/sleep-llm.js && node --check src/affection-system.js && node --check scripts/backup-memory.mjs",
+    "check": "node --check server.js && node --check src/index.js && node --check src/memory-sqlite.js && node --check src/sqlite/utils.js && node --check src/sqlite/schema.js && node --check src/sqlite/identity.js && node --check src/sqlite/events-history.js && node --check src/sqlite/facts-embeddings.js && node --check src/sqlite/affection.js && node --check src/sqlite/profiles.js && node --check src/sqlite/retrieval.js && node --check src/sqlite/wiki-dlq.js && node --check src/sqlite/sleep.js && node --check src/sqlite/analytics-backfill.js && node --check src/sleep-llm.js && node --check src/affection-system.js && node --check scripts/backup-memory.mjs",
     "test": "node --test test/*.test.mjs",
     "eval": "node test/memory-eval.mjs",
     "backup": "node scripts/backup-memory.mjs"
