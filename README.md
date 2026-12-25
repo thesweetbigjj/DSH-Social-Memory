@@ -54,6 +54,13 @@ cp config.example.json config.json
 
 # 2. 直接启动独立控制台
 node server.js
+
+# 3. 运行零依赖核心护栏回归测试 & 30 题记忆召回评测
+node --test test/*.test.mjs
+node test/memory-eval.mjs
+
+# 4. 执行 SQLite 在线热备 + PRAGMA integrity_check 完整性校验（默认滚动保留 14 份）
+node scripts/backup-memory.mjs --state-dir=./state --keep=14
 ```
 
 启动后浏览器打开：

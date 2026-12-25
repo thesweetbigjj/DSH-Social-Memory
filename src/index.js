@@ -1002,17 +1002,23 @@ export function createHakimiMemoryRuntime({
         recordTrace: true,
       }) || '';
 
-      // 1) 私聊硬保她 2026-11-19 定下的唯一例外：「差点没了」每轮必见
-      if (isPrivate && !block.includes('差点没了')) {
+      // 1) 私聊可选必见关键词（可通过 config.json 的 mustKeepKeywords 配置，默认关闭）
+      const mustKeywords = Array.isArray(getCfg()?.mustKeepKeywords)
+        ? getCfg().mustKeepKeywords.map((k) => String(k || '').trim()).filter(Boolean).slice(0, 5)
+        : [];
+      if (isPrivate && mustKeywords.length) {
         let ro = null;
         try {
           ro = new DatabaseSync(sqliteMemory.dbPath, { readOnly: true });
-          const mustRow = ro.prepare(
-            "SELECT content FROM memory_facts WHERE archived = 0 AND content LIKE '%差点没了%' ORDER BY importance DESC, id ASC LIMIT 1"
-          ).get();
-          if (mustRow?.content) {
-            const mustLine = `- [核心必见] ${String(mustRow.content).trim()}`;
-            block = block ? `${block}\n${mustLine}` : `【L1/L2 私聊与跨场景记忆召回】\n${mustLine}`;
+          for (const kw of mustKeywords) {
+            if (block.includes(kw)) continue;
+            const mustRow = ro.prepare(
+              'SELECT content FROM memory_facts WHERE archived = 0 AND content LIKE ? ORDER BY importance DESC, id ASC LIMIT 1'
+            ).get(`%${kw}%`);
+            if (mustRow?.content) {
+              const mustLine = `- [核心必见] ${String(mustRow.content).trim()}`;
+              block = block ? `${block}\n${mustLine}` : `【L1/L2 私聊与跨场景记忆召回】\n${mustLine}`;
+            }
           }
         } catch {} finally {
           try { ro?.close(); } catch {}

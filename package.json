@@ -6,7 +6,10 @@
   "main": "src/index.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check src/index.js && node --check src/memory-sqlite.js && node --check src/sleep-llm.js && node --check src/affection-system.js"
+    "check": "node --check server.js && node --check src/index.js && node --check src/memory-sqlite.js && node --check src/sleep-llm.js && node --check src/affection-system.js && node --check scripts/backup-memory.mjs",
+    "test": "node --test test/*.test.mjs",
+    "eval": "node test/memory-eval.mjs",
+    "backup": "node scripts/backup-memory.mjs"
   },
   "engines": {
     "node": ">=22.5.0"

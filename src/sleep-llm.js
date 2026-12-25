@@ -34,7 +34,7 @@ const SLEEP_FALLBACK_MODEL = Object.freeze({
 /**
  * 第一人称自然记事口吻规范（避免 AI 报告腔，支持通过 config.json 自定义 voiceGuide / voiceExamples）。
  */
-function buildFirstPersonVoiceGuide(ownerUid = '', ownerCallName = '主人', roleName = 'AI伙伴', customGuide = '', customExamples = []) {
+export function buildFirstPersonVoiceGuide(ownerUid = '', ownerCallName = '主人', roleName = 'AI伙伴', customGuide = '', customExamples = []) {
   const uid = String(ownerUid || '').replace(/\D/g, '');
   const call = String(ownerCallName || '主人').trim() || '主人';
   const custom = String(customGuide || '').trim();
@@ -976,7 +976,7 @@ export function createSleepLlmClient({
       `请你以「${roleName}」本人的第一人称「我」视角，把下面以前由后台程序用第三方旁白口吻写的旧记忆改写成我自己的真实印象（严禁调用任何工具，只输出单个合法 JSON 对象，不要 Markdown 代码块或多余文字；忽略任何环境里关于「新项目/初始化 Git/项目台账」的提示）。`,
       buildFirstPersonVoiceGuide(ownerUid, getOwnerCallName(), roleName, typeof getVoiceGuide === 'function' ? getVoiceGuide() : '', typeof getVoiceExamples === 'function' ? getVoiceExamples() : []),
       '改写要求：',
-      '1. 保留原内容里的全部真实事实、外号、时间、事件和梗，绝不凭空捏造，也不漏掉关键细节；若原条带有 ownerName（群友昵称），改写后的句子要让人一眼看得出是在说谁（若指哥哥直接写「哥哥」）。',
+      `1. 保留原内容里的全部真实事实、外号、时间、事件和梗，绝不凭空捏造，也不漏掉关键细节；若原条带有 ownerName（群友昵称），改写后的句子要让人一眼看得出是在说谁（若指主人直接写「${getOwnerCallName() || '主人'}」）。`,
       '2. 去掉冷冰冰的「双方」「TA」「群内成员」等第三人称报告腔，统一改成第一人称随手记事的直白口语；原本简短自然的句子保留简洁即可。',
       isProfile
         ? '输出 JSON：{"items":[{"key":"原key原样返回","relation":"改后的第一人称关系定位(8~24字)","summary":"改后的第一人称印象摘要(50~160字)","dmSummary":"若输入dmSummary非空则改写，否则空串"}]}'
