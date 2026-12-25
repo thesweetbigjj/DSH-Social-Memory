@@ -26,9 +26,9 @@ export const DEFAULT_SLEEP_MODEL_CONFIG = Object.freeze({
 });
 
 const SLEEP_FALLBACK_MODEL = Object.freeze({
-  provider: 'aivbvmax',
-  model: 'deepseek-v4.1-flash',
-  reasoningEffort: 'high',
+  provider: 'deepseek-official',
+  model: 'deepseek-flash',
+  reasoningEffort: 'low',
 });
 
 /**
@@ -372,7 +372,7 @@ export function createSleepLlmClient({
     return next;
   }
 
-  function readWorkduddyLocalApiKey() {
+  function readLocalApiKeyFile() {
     const candidates = [
       process.env.SLEEP_API_KEY_FILE,
       getBridgeCfg()?.socialV2?.tools?.imageCaption?.apiKeyFile,
@@ -394,8 +394,8 @@ export function createSleepLlmClient({
     for (const p of fromPatch) {
       const envKey = p.apiKeyEnv ? String(process.env[p.apiKeyEnv] || '').trim() : '';
       let effectiveKey = String(p.apiKey || envKey || '').trim();
-      if (!effectiveKey && p.provider === 'workduddy') {
-        effectiveKey = readWorkduddyLocalApiKey();
+      if (!effectiveKey && p.provider === 'openai-compatible') {
+        effectiveKey = readLocalApiKeyFile();
       }
       const isLocal = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::\d+)?/i.test(p.baseURL || '');
       const needsKey = Boolean(p.apiKeyEnv) && p.provider !== 'qwen4-local';
@@ -471,8 +471,8 @@ export function createSleepLlmClient({
     if (!endpoint) throw new Error(`Provider ${providerRec.provider} 缺少 baseURL`);
     const headers = { 'content-type': 'application/json' };
     if (providerRec.apiKey) headers.authorization = `Bearer ${providerRec.apiKey}`;
-    const isWorkduddy = providerRec.provider === 'workduddy';
-    const effectiveMessages = isWorkduddy && systemPrompt
+    const inlineSystem = Boolean(providerRec.inlineSystemPrompt);
+    const effectiveMessages = inlineSystem && systemPrompt
       ? [
           { role: 'user', content: `${systemPrompt}\n\n---\n${userPrompt}\n\n（请仅输出单个合法 JSON 对象，不要附加任何解释或 Markdown 之外的文字）` },
         ]
@@ -480,7 +480,7 @@ export function createSleepLlmClient({
           { role: 'system', content: systemPrompt },
           { role: 'user', content: userPrompt },
         ];
-    const wdEffort = ['low', 'high', 'max'].includes(String(reasoningEffort || '').toLowerCase())
+    const effEffort = ['low', 'high', 'max'].includes(String(reasoningEffort || '').toLowerCase())
       ? String(reasoningEffort).toLowerCase()
       : 'low';
 
@@ -500,7 +500,7 @@ export function createSleepLlmClient({
             model,
             temperature: 0.2,
             max_tokens: 8192,
-            ...(isWorkduddy ? { reasoning_effort: attempt === 1 ? wdEffort : 'low' } : {}),
+            ...(inlineSystem ? { reasoning_effort: attempt === 1 ? effEffort : 'low' } : {}),
             messages: effectiveMessages,
           };
 

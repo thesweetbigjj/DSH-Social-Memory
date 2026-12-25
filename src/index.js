@@ -543,7 +543,7 @@ export function createHakimiMemoryRuntime({
     } finally {
       try { db.close(); } catch {}
     }
-    log(`[hakimi-sleep] 第一人称批量重写完成 (${scope}): profiles=${stats.profilesRewritten}/${stats.profilesTotal}, groups=${stats.groupsRewritten}/${stats.groupsTotal}, facts=${stats.factsRewritten}/${stats.factsTotal}, primaryOk=${stats.primaryOkBatches}, fallbackAivbv=${stats.fallbackBatches}, failed=${stats.failedBatches.length}`);
+    log(`[dsh-social-memory] 第一人称批量重写完成 (${scope}): profiles=${stats.profilesRewritten}/${stats.profilesTotal}, groups=${stats.groupsRewritten}/${stats.groupsTotal}, facts=${stats.factsRewritten}/${stats.factsTotal}, primaryOk=${stats.primaryOkBatches}, fallbackBatches=${stats.fallbackBatches}, failed=${stats.failedBatches.length}`);
     return stats;
   }
 

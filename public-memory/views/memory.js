@@ -957,7 +957,7 @@ function renderMemDetailPane(overrideProfile = null, fetchDetail = true, preserv
         </div>
         <div class="mem-behavior-card">
           <span class="mem-behavior-label">🤝 社交与提及热度</span>
-          <span class="mem-behavior-val">群友提及 ${bs.mentionedByOthersCount || 0} 次 · 呼唤小鱼 ${bs.atBotCount || 0} 次</span>
+          <span class="mem-behavior-val">群友提及 ${bs.mentionedByOthersCount || 0} 次 · 呼唤本体 ${bs.atBotCount || 0} 次</span>
           <span class="meta">近 ${bs.sampleCount} 条样本统计 · 关系边 ${relations.length} 条</span>
         </div>
       </div>` : '';

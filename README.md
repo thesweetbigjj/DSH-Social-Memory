@@ -6,6 +6,22 @@
 
 ---
 
+## 界面预览（以下截图均使用 100% 虚构演示数据生成）
+
+### 1. 群友记忆与立体画像工作台
+![群友记忆与立体画像](./docs/screenshots/01-member-portraits.png)
+
+### 2. 六级多维好感度榜单（含双向互动防虚高与阻尼防崩）
+![六级多维好感度榜单](./docs/screenshots/02-affection-board.png)
+
+### 3. 群共享记忆与近况纪要
+![群共享记忆](./docs/screenshots/03-group-memory.png)
+
+### 4. 关系羁绊与记忆星图（零依赖 Canvas）
+![关系羁绊与记忆星图](./docs/screenshots/04-relationship-starmap.png)
+
+---
+
 ## 一、核心特性
 
 1. **三层 SQLite 社交记忆架构（L0 / L1 / L2，永不自动遗忘）**
