@@ -1,0 +1,536 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="light" data-no-magnetic="1">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Hakimi Memory+ · 长期记忆与群友画像控制台</title>
+<script>
+(function () {
+  try {
+    var t = localStorage.getItem('fish-memory-theme') || 'light';
+    var root = document.documentElement;
+    root.dataset.theme = t;
+    root.style.colorScheme = t;
+    delete root.dataset.themeVariant;
+    root.dataset.noMagnetic = '1';
+  } catch (e) {}
+})();
+</script>
+<link rel="stylesheet" href="/memory-assets/styles/base.css">
+<link rel="stylesheet" href="/memory-assets/styles/components.css">
+<link rel="stylesheet" href="/memory-assets/styles/liquid-glass.css">
+<link rel="stylesheet" href="/memory-assets/styles/google-dark.css">
+<style>
+  html, body { margin: 0; padding: 0; min-height: 100vh; }
+  body { display: block !important; overflow-y: auto !important; }
+  .fish-mem-wrap { max-width: 1580px; margin: 0 auto; padding: 12px 18px 28px; }
+  .fish-mem-topbar {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 10px; margin-bottom: 10px; padding: 8px 14px;
+    border-radius: 14px;
+    background: var(--card, rgba(255,255,255,0.88));
+    border: 1px solid var(--border, rgba(15,23,42,0.08));
+  }
+  .fish-mem-brand { display: flex; align-items: center; gap: 8px; }
+  .fish-mem-brand h1 { margin: 0; font-size: 15px; font-weight: 700; }
+  .fish-pill {
+    font-size: 11px; padding: 2px 8px; border-radius: 999px;
+    background: rgba(59, 130, 246, 0.1); color: #2563eb; font-weight: 600;
+  }
+  .fish-pill.ok { background: rgba(16, 185, 129, 0.12); color: #059669; }
+  [data-theme="dark"] .fish-pill { background: rgba(96, 165, 250, 0.16); color: #93c5fd; }
+  [data-theme="dark"] .fish-pill.ok { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; }
+  .fish-mem-actions { display: flex; align-items: center; gap: 8px; }
+  #section-sqlite-memory { margin: 0 !important; }
+  /* 彻底禁止整个页面容器与大卡片在 hover/active 时缩放位移（避免点按钮时页面往下缩导致点空） */
+  #section-sqlite-memory,
+  #section-sqlite-memory:hover,
+  #section-sqlite-memory:active,
+  .fish-mem-topbar,
+  .fish-mem-topbar:hover,
+  .fish-mem-topbar:active,
+  .mem-glass-card,
+  .mem-glass-card:hover,
+  .mem-glass-card:active,
+  .mem-sub-section,
+  .mem-sub-section:hover,
+  .mem-sub-section:active,
+  .mem-topbar,
+  .mem-topbar:hover,
+  .mem-topbar:active {
+    transform: none !important;
+  }
+  button.mem-metric-pill {
+    cursor: pointer;
+    font-family: inherit;
+    line-height: 1.25;
+    box-shadow: none;
+  }
+  button.mem-metric-pill:hover {
+    border-color: var(--accent, #2563eb);
+    background: rgba(59, 130, 246, 0.10);
+  }
+  [data-theme="dark"] button.mem-metric-pill:hover {
+    background: rgba(96, 165, 250, 0.16);
+  }
+  .mem-flash-highlight {
+    box-shadow: 0 0 0 2px var(--accent, #2563eb) !important;
+    transition: box-shadow 0.3s ease;
+  }
+  .console-toast-box {
+    position: fixed; right: 20px; bottom: 20px; z-index: 99999;
+    display: flex; flex-direction: column; gap: 8px; pointer-events: none;
+  }
+  .console-toast-item {
+    pointer-events: auto; padding: 10px 16px; border-radius: 12px;
+    background: #0f172a; color: #f8fafc; font-size: 13px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.25);
+    transition: opacity .25s ease, transform .25s ease;
+  }
+  .console-toast-item.is-error { background: #b91c1c; }
+</style>
+</head>
+<body>
+  <div class="fish-mem-wrap">
+    <header class="fish-mem-topbar">
+      <div class="fish-mem-brand">
+        <span style="font-size:18px" aria-hidden="true">🐟</span>
+        <h1>Hakimi Memory+ · 长期记忆与群友画像控制台</h1>
+        <span class="fish-pill ok">永不自动遗忘</span>
+        <span class="fish-pill">统一鱼脑 · 隐私隔离</span>
+        <span class="fish-pill">134 条老记忆零改动保护</span>
+      </div>
+      <div class="fish-mem-actions">
+        <button type="button" class="small" id="fishThemeToggleBtn" title="切换浅色 / 深色主题">🌓 切换明暗</button>
+        <a class="small" id="fishOpenBridgeLink" href="/" style="text-decoration:none;display:inline-flex;align-items:center;padding:4px 10px;border-radius:8px;border:1px solid var(--border,#cbd5e1);color:inherit;font-size:12px;">QQ 桥接总览 ↗</a>
+      </div>
+    </header>
+        <section id="section-sqlite-memory" data-page="memory" class="card span-all mem-shell">
+      <div class="mem-topbar">
+        <div class="mem-top-tabs v2-main-tabs" id="memMainTabs" role="tablist" aria-label="长期记忆视图切换">
+          <button type="button" class="mem-top-tab v2-main-tab is-active" data-mem-top="users" id="memTabUsers" role="tab" aria-selected="true">群友记忆 <span class="mem-tab-badge" id="memTabUsersCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="affection" id="memTabAffection" role="tab" aria-selected="false">💗 好感度 <span class="mem-tab-badge" id="memTabAffectionCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="groups" id="memTabGroups" role="tab" aria-selected="false">群共享记忆 <span class="mem-tab-badge" id="memTabFactsCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="conflicts" id="memTabConflicts" role="tab" aria-selected="false">冲突裁决 <span class="mem-tab-badge" id="memTabConflictsCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="events" id="memTabEvents" role="tab" aria-selected="false">原始流 <span class="mem-tab-badge" id="memTabEventsCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="recalls" id="memTabRecalls" role="tab" aria-selected="false">🔍 注入透视 <span class="mem-tab-badge" id="memTabRecallsCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="starmap" id="memTabStarmap" role="tab" aria-selected="false">🐟 鱼群图谱 <span class="mem-tab-badge" id="memTabStarmapCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="wiki" id="memTabWiki" role="tab" aria-selected="false">📚 Wiki 知识页 <span class="mem-tab-badge" id="memTabWikiCnt">0</span></button>
+          <button type="button" class="mem-top-tab v2-main-tab" data-mem-top="dlq" id="memTabDlq" role="tab" aria-selected="false">📮 死信队列 <span class="mem-tab-badge" id="memTabDlqCnt">0</span></button>
+        </div>
+        <div class="mem-top-metrics">
+          <button type="button" class="mem-metric-pill" id="memV2CountL2" title="点击筛选「有画像」的群友">画像 <b>—</b></button>
+          <button type="button" class="mem-metric-pill" id="memV2CountDm" title="点击筛选「有私聊」记忆的好友">私聊 <b>—</b></button>
+          <button type="button" class="mem-metric-pill is-green" id="memV2CountL1" title="点击跳转到「群共享记忆 · 事实列表」">事实 <b>—</b></button>
+          <button type="button" class="mem-metric-pill" id="memV2CountArch" title="点击跳转到「历史归档记录」">归档 <b>—</b></button>
+          <button type="button" class="mem-metric-pill is-blue" id="memV2CountL0" title="点击跳转到「L0 原始消息流」">事件 <b>—</b></button>
+          <button type="button" class="small" id="memV2FlushBtn" title="全量提取标签并扫描冲突">消化积压</button>
+          <button type="button" class="small primary" id="memV2SleepNowBtn">🌙 Sleep 整理</button>
+          <button type="button" class="small mem-icon-btn" id="memV2RefreshBtn" title="刷新记忆档案" aria-label="刷新记忆档案">↻</button>
+        </div>
+      </div>
+      
+      <div class="mem-sleep-strip" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;">
+        <div style="display:flex;align-items:center;gap:8px;min-width:220px;">
+          <span class="mem-dot-pulse" aria-hidden="true"></span>
+          <span class="meta" id="memV2SleepInfo">尚未运行过夜间整理（默认凌晨 03:30 自动整理 · 永不自动遗忘）</span>
+        </div>
+        <div class="sleep-model-bar" id="sleepModelBar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;">
+          <span style="font-size:12px;font-weight:600;color:var(--muted,#64748b);white-space:nowrap;">🌙 Sleep模型</span>
+          <select id="sleepModelSelect" aria-label="切换夜间 Sleep 自动整理模型" style="min-width:220px;max-width:300px;height:28px;padding:2px 8px;border-radius:8px;font-size:12px;">
+            <option value="">加载模型列表中…</option>
+          </select>
+          <label style="display:inline-flex;align-items:center;gap:4px;font-size:12px;color:var(--muted,#64748b);cursor:pointer;white-space:nowrap;">
+            <input type="checkbox" id="sleepModelAutoCheck" checked style="width:auto;margin:0">
+            定时 <input type="time" id="sleepNightlyTime" value="03:30" style="width:74px;height:26px;padding:0 4px;border-radius:6px;font-size:12px;">
+          </label>
+          <button type="button" class="small primary" id="sleepModelSaveBtn" style="height:28px;padding:0 10px;">保存模型</button>
+          <button type="button" class="small" id="sleepModelTestBtn" style="height:28px;padding:0 10px;">测速</button>
+          <span class="meta" id="sleepModelStatusText" style="font-size:11.5px;"></span>
+        </div>
+      </div>
+
+      <!-- Tab 1：群友记忆 -->
+      <div class="mem-panel" id="memPaneUsers">
+        <div class="mem-split">
+          <aside class="mem-sidebar-pane">
+            <div class="mem-search-box">
+              <span class="mem-search-ico" aria-hidden="true">🔍</span>
+              <input type="search" id="memSearchInput" placeholder="搜索 QQ 号、备注、昵称、标签或印象…" autocomplete="off">
+            </div>
+            <div class="mem-filter-pills" id="memFilterPills">
+              <button type="button" class="mem-filter-pill is-active" data-mem-filter="all">全部</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="friends">QQ 好友</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="summary">有画像</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="dm">有私聊</button>
+              <button type="button" class="mem-filter-pill" data-mem-filter="tags">有标签</button>
+            </div>
+            <div class="mem-select-row">
+              <select id="memGroupFilter" aria-label="按群聊筛选">
+                <option value="">全部范围</option>
+              </select>
+              <select id="memSortOrder" aria-label="成员排序方式">
+                <option value="affinity">按好感排序</option>
+                <option value="recent">最近活跃</option>
+                <option value="messages">发言最多</option>
+              </select>
+            </div>
+            <div class="mem-member-list" id="memV2ProfileList">
+              <div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div><div class="skeleton-line is-short"></div></div>
+            </div>
+          </aside>
+
+          <div class="mem-detail-pane" id="memDetailPane">
+            <div class="mem-empty-detail">
+              <div class="mem-empty-orb" aria-hidden="true">🧠</div>
+              <div class="mem-empty-title">在左侧选择一位群友或 QQ 好友</div>
+              <div class="meta">查看与编辑群聊公开档案、私聊隔离记忆、人物关系图谱、历史归档、召回与变更审计及双栏注入预览。</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 2：群共享记忆（双栏工作台） -->
+      <div class="mem-panel" id="memPaneGroups" hidden>
+        <div class="mem-split">
+          <aside class="mem-sidebar-pane">
+            <div class="mem-card-head" style="padding:2px 4px">
+              <strong>🏘️ 群聊与全局作用域</strong>
+              <button type="button" class="small" id="memGroupsRefreshBtn">↻</button>
+            </div>
+            <div class="mem-member-list" id="memGroupScopeList">
+              <div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div>
+            </div>
+          </aside>
+          <div class="mem-detail-pane" id="memGroupDetailPane">
+            <div class="mem-glass-card" style="padding:14px">
+              <div class="mem-card-head">
+                <div>
+                  <strong id="memGroupTitleLabel">🌐 全局记忆 (global)</strong>
+                  <div class="meta">群聊画像摘要 + 群共享事实 + 历史归档。自动通过质量门控、属性键去重与冲突检测。</div>
+                </div>
+                <button type="button" class="small primary" id="memSaveGroupSumBtn">保存群画像摘要</button>
+              </div>
+              <div class="mem-field">
+                <label for="memGroupSummaryInput">群聊画像摘要 / 群氛围定调</label>
+                <textarea id="memGroupSummaryInput" rows="2" placeholder="描述这个群的氛围、常用梗或主要交流话题…"></textarea>
+              </div>
+            </div>
+
+            <section class="mem-sub-section" id="groupEpisodes" hidden>
+              <div class="mem-card-head">
+                <strong>群聊回忆</strong>
+                <div class="mem-fact-tools">
+                  <input id="episodeQuery" aria-label="搜索群聊回忆" type="search" placeholder="搜索摘录或更正" style="max-width:160px">
+                  <button type="button" class="small" id="episodeSearch">查找</button>
+                </div>
+              </div>
+              <div id="episodeStats" class="meta" aria-live="polite"></div>
+              <div id="episodeRows" class="mem-fact-list" style="max-height:370px;margin-top:10px"></div>
+              <div class="row" style="justify-content:flex-end;gap:8px">
+                <button type="button" class="small" id="episodePrev">上一页</button>
+                <button type="button" class="small" id="episodeNext">下一页</button>
+              </div>
+            </section>
+            <div class="mem-sub-section mem-public-section">
+              <div class="mem-card-head">
+                <strong>📌 群共享事实与共识</strong>
+                <div class="mem-fact-tools">
+                  <select id="memFactCatFilter" aria-label="按分类筛选">
+                    <option value="">全部分类</option>
+                    <option value="喜好">喜好</option><option value="生活">生活</option><option value="事件">事件</option>
+                    <option value="性格">性格</option><option value="技术">技术</option><option value="身份">身份</option>
+                    <option value="关系">关系</option><option value="共识">共识</option><option value="群规">群规</option>
+                    <option value="梗">梗</option><option value="其他">其他</option>
+                  </select>
+                  <input type="search" id="memFactQueryInput" placeholder="FTS5+BM25 检索事实…" style="width:180px">
+                  <button type="button" class="small" id="memFactSearchBtn">检索</button>
+                </div>
+              </div>
+              <div class="mem-fact-compose">
+                <input type="text" id="memV2FactScope" value="global" style="max-width:145px" aria-label="事实作用域">
+                <select id="memV2FactCat" aria-label="事实分类" style="max-width:95px">
+                  <option value="事件">事件</option><option value="共识">共识</option><option value="群规">群规</option>
+                  <option value="梗">梗</option><option value="喜好">喜好</option><option value="技术">技术</option>
+                  <option value="其他" selected>其他</option>
+                </select>
+                <select id="memV2FactImportance" aria-label="事实重要度" style="max-width:105px">
+                  <option value="5">★5 核心</option><option value="4" selected>★4 高优</option>
+                  <option value="3">★3 普通</option><option value="2">★2 备忘</option>
+                </select>
+                <input type="text" id="memV2FactKey" placeholder="属性键(如 外设.键盘)" style="max-width:135px">
+                <input class="u-flex-1-min180" type="text" id="memV2FactContent" placeholder="输入群共享事实或共识（如：本群每晚九点开黑）">
+                <label class="inline-check-label" style="display:inline-flex;align-items:center;gap:4px;margin:0;width:auto;cursor:pointer" title="若已有相同属性键的旧事实，写入时当场软归档旧事实并记录取代链（支持一键撤销）"><input type="checkbox" id="memV2FactAutoSupersede" checked style="width:auto"><span>♻️ 同键新替旧</span></label>
+                <label class="inline-check-label" style="display:inline-flex;align-items:center;gap:4px;margin:0;width:auto;cursor:pointer" title="永久保存、永不清理，且绝不自动注入对话上下文（0 Token）"><input type="checkbox" id="memV2FactNoInject" style="width:auto"><span>📌 永久不注入</span></label>
+                <button type="button" class="small primary" id="memV2AddFactBtn">添加</button>
+              </div>
+              <div id="memV2FactList" class="mem-fact-list"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
+            </div>
+
+            <div class="mem-sub-section">
+              <div class="mem-card-head">
+                <strong>📦 本群历史归档记录</strong>
+                <span class="meta" id="memGroupArchCnt">0 条</span>
+              </div>
+              <div id="memGroupArchivedList" class="mem-fact-list" style="max-height:190px"><span class="meta">暂无归档记录</span></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 3：冲突裁决 -->
+      <div class="mem-panel" id="memPaneConflicts" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head">
+            <div>
+              <strong>⚖️ 记忆冲突检测与裁决队列</strong>
+              <div class="meta">同属性键矛盾或同作用域高度疑似改写的状态变更会自动进入此列表，由你决定保留哪一条或并存。</div>
+            </div>
+            <button type="button" class="small" id="memConflictsReloadBtn">重新检查</button>
+          </div>
+          <div id="memConflictsList" class="mem-fact-list" style="max-height:540px"><div class="skeleton-list" aria-hidden="true"><div class="skeleton-line is-tall is-full"></div><div class="skeleton-line is-mid"></div></div></div>
+        </div>
+      </div>
+
+      <!-- Tab 4：原始流 -->
+      <div class="mem-panel" id="memPaneEvents" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head">
+            <div>
+              <strong>🌙 L0 原始消息流与夜间 Sleep 维护</strong>
+              <div class="meta">零外网 Embedding 依赖；每天凌晨 03:30 自动合并重复事实、清理陈旧噪声、提炼兴趣标签并裁剪超窗事件。</div>
+            </div>
+            <div class="mem-fact-tools">
+              <select id="memEventsGroupFilter" aria-label="按群查看原始消息流">
+                <option value="">全部范围</option>
+              </select>
+              <button type="button" class="small" id="memEventsRefreshBtn">刷新事件流</button>
+            </div>
+          </div>
+          <div id="memRawEventsList" class="mem-event-timeline" style="max-height:520px"><span class="meta">切换到此页签后加载最近 L0 原始消息流…</span></div>
+        </div>
+      </div>
+
+      <!-- Tab 5：MaiBot 六级好感度系统与阻尼防崩管理 -->
+      <div class="mem-panel" id="memPaneAffection" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>💗 六级好感度系统（-20 ~ 100 · 高好感阻尼防崩 · 条目锁定）</strong>
+              <div class="meta">划分 6 级关系（不喜 / 正常 / 熟悉 / 亲近 / 亲密 / 思慕），由 LLM 结合上下文动态加减，高好感与熟人斗嘴自动启动阻尼防崩，支持手动改分与一键锁定。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <select id="affGroupFilter" aria-label="按群筛选好感度" style="max-width:170px">
+                <option value="">全部范围</option>
+              </select>
+              <input type="search" id="affSearchInput" placeholder="搜索昵称 / QQ / 关系…" style="width:180px">
+              <button type="button" class="small" id="affRefreshBtn">刷新榜单</button>
+            </div>
+          </div>
+
+          <div id="affStageBar" class="mem-filter-pills" style="margin-top:10px;flex-wrap:wrap;gap:6px"></div>
+
+          <details id="affConfigDetails" style="margin-top:10px;padding:10px 12px;border-radius:12px;background:rgba(148,163,184,0.08);border:1px solid rgba(148,163,184,0.18)">
+            <summary style="cursor:pointer;font-weight:600;font-size:13px">🛡️ 阻尼防崩与 LLM 动态评估参数设置（点击展开）</summary>
+            <div class="row" style="gap:14px;flex-wrap:wrap;margin-top:10px">
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="affCfgEnabled" checked> 启用六级好感度</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="affCfgLlmEval" checked> 允许 LLM 结合上下文动态加减</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer"><input type="checkbox" id="affCfgInjectStyle" checked> 注入六级态度回应提示词</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="当对话回合未内联提交好感变动时，额外异步调用语义辅助模型复评"><input type="checkbox" id="affCfgAutoBg"> 启用后台独立复评兜底</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="开启后将管理员在私聊与各群的好感度/信任/亲密度/里程碑合并互通"><input type="checkbox" id="affCfgMergeOwner" checked> 👑 合并管理员私聊/群聊好感</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="开启后按账号 ID 将所有群友在私聊与各群的好感度/信任/亲密/情绪印记与里程碑合并互通"><input type="checkbox" id="affCfgMergeAllUsers" checked> 🔗 合并所有成员私聊/群聊好感</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="根据伴侣系统全局心境效价动态缩放好感加减倍率"><input type="checkbox" id="affCfgMoodLink" checked> 🎭 联动心境乘数</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="同日多次正反馈逐步递减防刷分"><input type="checkbox" id="affCfgAntiSpam" checked> 🫧 同日刷屏递减</label>
+              <label style="display:inline-flex;align-items:center;gap:5px;cursor:pointer" title="超过宽限期未互动时温和衰减好感/亲密（绝不衰减信任度与锁定条目）"><input type="checkbox" id="affCfgDecayEnabled" checked> 🌙 长久未联系衰减</label>
+            </div>
+            <div class="row" style="gap:10px;flex-wrap:wrap;margin-top:10px">
+              <label class="meta">高好感阻尼阈值 (20~90) <input type="number" id="affCfgHighThreshold" min="20" max="90" value="40" style="width:68px;margin-left:4px"></label>
+              <label class="meta">高好感扣分乘数 (0.1~1.0) <input type="number" id="affCfgHighMultiplier" min="0.1" max="1" step="0.05" value="0.5" style="width:72px;margin-left:4px"></label>
+              <label class="meta">同日连续扣分衰减起点 <input type="number" id="affCfgSpiralLimit" min="1" max="10" value="2" style="width:64px;margin-left:4px"></label>
+              <label class="meta">单日最大扣分封顶 <input type="number" id="affCfgDailyMaxDrop" min="2" max="50" value="12" style="width:68px;margin-left:4px"></label>
+              <label class="meta">日常闲聊升温上限(0=关) <input type="number" id="affCfgWarmupCap" min="0" max="40" value="24" style="width:68px;margin-left:4px"></label>
+              <label class="meta">衰减宽限天数 <input type="number" id="affCfgDecayGraceDays" min="1" max="60" value="7" style="width:58px;margin-left:4px"></label>
+              <label class="meta">每日衰减率 <input type="number" id="affCfgDecayDailyRate" min="0.05" max="2" step="0.05" value="0.35" style="width:60px;margin-left:4px"></label>
+              <label class="meta">衰减保底分 <input type="number" id="affCfgDecayFloor" min="0" max="60" value="20" style="width:58px;margin-left:4px"></label>
+              <button type="button" class="small primary" id="affCfgSaveBtn">保存阻尼配置</button>
+            </div>
+          </details>
+
+          <div id="affTableWrap" style="margin-top:12px;max-height:460px;overflow:auto">
+            <div class="mem-empty-hint">加载好感度列表中…</div>
+          </div>
+        </div>
+
+        <div class="mem-glass-card u-mt-12">
+          <div class="mem-card-head">
+            <strong>📜 最近好感度变动与阻尼防崩记录</strong>
+            <span class="meta">自动记录原始分差、阻尼削减比例、原因与锁定操作</span>
+          </div>
+          <div id="affRecentLogsList" class="mem-event-timeline" style="max-height:240px;margin-top:8px">
+            <div class="mem-empty-hint">暂无好感度变动记录</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 6：唤醒记忆注入透视（RRF/MMR/TTL 实际生效排查面板） -->
+      <div class="mem-panel" id="memPaneRecalls" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>🔍 最近唤醒记忆注入透视（RRF 多路融合 + 短期 TTL 保护 + MMR 去重）</strong>
+              <div class="meta">按时间倒序展示最近每次 QQ 唤醒实际送入模型的记忆与画像内容，一眼排查记错了什么或是否串档。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <input type="search" id="memRecallsScopeInput" placeholder="按作用域筛选（如 group:123456）" style="width:220px">
+              <button type="button" class="small" id="memRecallsRefreshBtn">刷新透视</button>
+            </div>
+          </div>
+          <div id="memRecallsList" class="mem-event-timeline" style="max-height:520px;margin-top:10px">
+            <div class="mem-empty-hint">切换到此页签后加载最近唤醒注入记录…</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 7：4 阶段 Sleep 结构化 Wiki 知识页 -->
+      <div class="mem-panel" id="memPaneWiki" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>📚 4 阶段 Sleep 沉淀结构化 Wiki 知识页（人物档案 / 群组知识库）</strong>
+              <div class="meta">由夜间 4 阶段巩固引擎（防反馈防火墙洗白 → 去重衰减 → 冲突消解 → Markdown 汇编）自动生成并持久化。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <select id="memWikiKindSelect" style="width:140px" aria-label="Wiki 类型筛选">
+                <option value="">全部类型</option>
+                <option value="group">群组知识页</option>
+                <option value="member">人物档案页</option>
+                <option value="diary">📔 每日纪要日记</option>
+              </select>
+              <input type="search" id="memWikiScopeInput" placeholder="按作用域或关键词筛选" style="width:190px">
+              <button type="button" class="small" id="memWikiRefreshBtn">刷新</button>
+              <button type="button" class="small primary" id="memWikiRebuildBtn">🔨 立即重建 Wiki</button>
+            </div>
+          </div>
+          <div id="memWikiWatermarksBar" class="meta" style="margin-top:6px"></div>
+          <div class="mem-split" style="margin-top:10px">
+            <aside class="mem-sidebar-pane" style="max-height:480px;overflow-y:auto">
+              <div id="memWikiList" class="mem-member-list">
+                <div class="mem-empty-hint">切换到此页签后加载 Wiki 知识页…</div>
+              </div>
+            </aside>
+            <div class="mem-detail-pane" id="memWikiDetail" style="max-height:480px;overflow-y:auto">
+              <div class="mem-empty-hint">点击左侧任意人物或群组 Wiki 查看完整结构化 Markdown 知识页</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 8：记忆提炼死信队列（DLQ 可视化重放与清理） -->
+      <div class="mem-panel" id="memPaneDlq" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>📮 记忆提炼死信队列（Dead-Letter Queue · 零丢记忆护栏）</strong>
+              <div class="meta">后台 Sleep 归纳或群友画像 LLM 提炼报错时自动入队保存原始上下文，支持单条或一键批量重放恢复。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <span class="meta" id="memDlqStatsSummary">统计加载中…</span>
+              <select id="memDlqStatusSelect" style="width:135px" aria-label="死信状态筛选">
+                <option value="pending">待重放 (pending)</option>
+                <option value="failed">超限失败 (failed)</option>
+                <option value="replayed">已恢复 (replayed)</option>
+                <option value="discarded">已丢弃 (discarded)</option>
+              </select>
+              <button type="button" class="small" id="memDlqRefreshBtn">刷新</button>
+              <button type="button" class="small primary" id="memDlqReplayAllBtn">⚡ 一键重放全部待处理</button>
+            </div>
+          </div>
+          <div id="memDlqList" class="mem-event-timeline" style="max-height:500px;margin-top:10px">
+            <div class="mem-empty-hint">切换到此页签后加载死信队列…</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Tab 9：记忆星图 · 群聊羁绊与记忆图谱（零依赖 Canvas） -->
+      <div class="mem-panel" id="memPaneStarmap" hidden>
+        <div class="mem-glass-card">
+          <div class="mem-card-head" style="flex-wrap:wrap;gap:10px">
+            <div>
+              <strong>🐟 记忆星图 · 群聊羁绊与记忆图谱</strong>
+              <div class="meta">头像外环映射角色对群友的六阶好感光谱（👑 主人金环 · 💗 挚友樱粉 · 🌿 熟人海草绿）；多群自动分区轨道防缠绕，公开视图物理屏蔽私聊节点。</div>
+            </div>
+            <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center">
+              <select id="memStarmapGroupFilter" aria-label="按群聊或私聊好友筛选图谱" style="max-width:210px">
+                <option value="">🌐 全部公开群聊</option>
+              </select>
+              <input type="search" id="memStarmapSearchInput" placeholder="搜昵称 / QQ / 标签 / 记忆词…" style="width:195px">
+              <button type="button" class="small" id="memStarmapResetViewBtn" title="重置缩放与视野中心">⌖ 归位</button>
+              <button type="button" class="small primary" id="memStarmapRefreshBtn">↻ 刷新</button>
+            </div>
+          </div>
+          <div class="mem-starmap-legend" id="memStarmapStatsBar">
+            <span><i class="mem-star-dot is-group"></i>🐟 群聊中心</span>
+            <span><i class="mem-star-dot is-owner"></i>👑 主人/挚友</span>
+            <span><i class="mem-star-dot is-member"></i>🌿 熟人/群友</span>
+            <span><i class="mem-star-dot is-fact"></i>🫧 记忆泡泡</span>
+            <span><i class="mem-star-dot is-wiki"></i>📔 每日手账</span>
+            <span><i class="mem-star-line is-rel"></i>人物羁绊</span>
+            <span><i class="mem-star-line is-res"></i>同好共鸣</span>
+            <span class="mem-starmap-layer-group" role="group" aria-label="图谱图层过滤">
+              <button type="button" class="mem-filter-pill" data-starmap-layer="peopleOnly" title="隐藏记忆泡泡与手账，专注查看人际关系网">👥 仅人际网</button>
+              <button type="button" class="mem-filter-pill" data-starmap-layer="coreFactsOnly" title="仅显示 ★4/★5 重点记忆与 📌 永久卡">⭐ 仅重点记忆</button>
+              <button type="button" class="mem-filter-pill" data-starmap-layer="hideResonance" title="隐藏同好标签与罕见词虚线">✂️ 隐藏同好线</button>
+            </span>
+            <span class="meta" id="memStarmapMetaText" style="margin-left:auto">切换到此页签后展开鱼群图谱…</span>
+          </div>
+          <div class="mem-starmap-stage">
+            <div class="mem-starmap-canvas-wrap" id="memStarmapCanvasWrap">
+              <canvas id="memStarmapCanvas" aria-label="记忆与人际羁绊图谱"></canvas>
+              <div class="mem-starmap-tooltip" id="memStarmapTooltip" hidden></div>
+            </div>
+            <aside class="mem-starmap-inspector" id="memStarmapInspector">
+              <div class="mem-empty-hint">🐟 点击图谱中任意头像或记忆泡泡，查看好感羁绊、近期原话，或直接在侧栏置顶 ★5 核心记忆与永久卡。</div>
+            </aside>
+          </div>
+        </div>
+      </div>
+      <details class="settings-group u-mt-10" id="memIdentityLinksDetails">
+        <summary>跨平台同人身份绑定（QQ 与微信记忆互通） <span class="meta" id="memIdLinksSummaryMeta">主人双端自动互通 · 可按需绑定双平台群友或好友</span></summary>
+        <div class="settings-content">
+          <div class="meta" id="memIdLinksOwnerBanner" style="margin-bottom:10px">正在读取双端主人身份与绑定关系…</div>
+          <div class="row" style="gap:8px;flex-wrap:wrap;align-items:flex-end">
+            <div style="flex:1;min-width:150px">
+              <label for="memIdLinkQqInput">QQ 号（数字）</label>
+              <input type="text" id="memIdLinkQqInput" data-no-autosave="1" placeholder="例如 123456789" autocomplete="off">
+            </div>
+            <div style="flex:1.3;min-width:190px">
+              <label for="memIdLinkWxInput">微信会话 ID / wxid / 备注</label>
+              <input type="text" id="memIdLinkWxInput" data-no-autosave="1" placeholder="例如 800000002 或好友微信备注" autocomplete="off">
+            </div>
+            <div style="flex:1;min-width:140px">
+              <label for="memIdLinkLabelInput">人物称呼备注（可选）</label>
+              <input type="text" id="memIdLinkLabelInput" data-no-autosave="1" placeholder="例如 阿哲" autocomplete="off">
+            </div>
+            <div style="flex:0 0 auto">
+              <button type="button" class="primary small" id="memIdLinkAddBtn">添加或更新绑定</button>
+            </div>
+          </div>
+          <div class="meta" id="memIdLinkStatusMsg" role="status" style="margin-top:6px"></div>
+          <div id="memIdLinkList" style="margin-top:10px;display:grid;gap:6px"></div>
+        </div>
+      </details>
+    </section>
+  </div>
+  <div id="consoleToastBox" class="console-toast-box" aria-live="polite"></div>
+  <script>window.__FISH_MEMORY_TOKEN__ = __INJECTED_TOKEN__;</script>
+  <script src="/memory-assets/core-shim.js"></script>
+  <script src="/memory-assets/views/memory.js"></script>
+  <script>
+    window.addEventListener('DOMContentLoaded', function () {
+      if (typeof window.initSleepModelBar === 'function') window.initSleepModelBar();
+      if (typeof refreshSqliteMemoryOverview === 'function') void refreshSqliteMemoryOverview();
+    });
+  </script>
+</body>
+</html>

@@ -1,0 +1,18 @@
+# Runtime state, SQLite databases & local secrets (NEVER commit!)
+state/
+data/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.db
+config.json
+.env
+.env.*
+
+# Logs & temp
+*.log
+tmp/
+.tmp/
+node_modules/
+.DS_Store
+Thumbs.db

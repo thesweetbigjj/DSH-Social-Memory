@@ -1,0 +1,26 @@
+{
+  "port": 3108,
+  "host": "127.0.0.1",
+  "consoleToken": "",
+  "roleName": "AI伙伴",
+  "ownerCallName": "主人",
+  "ownerQQ": "",
+  "stateDir": "./state",
+  "fallbackGroups": {},
+  "dsh": {
+    "provider": "openai-compatible",
+    "model": "deepseek-chat"
+  },
+  "socialV2": {
+    "identityLinks": [],
+    "affection": {
+      "enabled": true,
+      "llmEvalEnabled": true,
+      "autoBackgroundEval": true,
+      "mergeAllUserAffection": true,
+      "maxStepGain": 25,
+      "maxStepDrop": 20,
+      "dailyMaxDrop": 30
+    }
+  }
+}
