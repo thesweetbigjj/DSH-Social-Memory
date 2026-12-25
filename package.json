@@ -1,7 +1,7 @@
 {
-  "name": "hakimi-memory-plus",
-  "version": "1.0.0",
-  "description": "Zero-dependency Node 22+ SQLite layered memory, member portraits, direct-interaction affection engine, Sleep consolidation & WebUI console for AI chat companions (PolyForm Noncommercial 1.0.0).",
+  "name": "dsh-social-memory",
+  "version": "1.0.1",
+  "description": "Zero-dependency Node 22+ SQLite layered social memory, member portraits, direct-interaction affection engine, Sleep consolidation & WebUI console for DSH and AI chat companions (PolyForm Noncommercial 1.0.0).",
   "type": "module",
   "main": "src/index.js",
   "scripts": {
@@ -12,15 +12,16 @@
     "node": ">=22.5.0"
   },
   "keywords": [
+    "dsh",
     "ai-memory",
+    "social-memory",
     "sqlite",
     "fts5",
     "bm25",
     "affection-system",
     "member-portrait",
     "qq-bot",
-    "onebot",
-    "dsh"
+    "onebot"
   ],
   "license": "SEE LICENSE IN LICENSE"
 }

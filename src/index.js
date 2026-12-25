@@ -1,5 +1,5 @@
 /**
- * Hakimi Memory+ · SQLite 分层记忆 + 三维真实双向好感 + Sleep 整理统一运行时门面
+ * DSH-Social-Memory · SQLite 分层记忆 + 群友画像 + 三维真实双向好感 + Sleep 整理统一运行时门面
  * (src/hakimi-memory/index.js)
  *
  * 原则：
@@ -37,7 +37,7 @@ function atomicWriteJsonSafe(filePath, obj) {
 }
 
 /**
- * 创建 Hakimi Memory+ 运行时实例。
+ * 创建 DSH-Social-Memory 运行时实例。
  */
 export function createHakimiMemoryRuntime({
   rootDir = process.cwd(),
@@ -47,6 +47,8 @@ export function createHakimiMemoryRuntime({
   runViaDsh = null,
   getRoleName = () => 'AI伙伴',
   getOwnerCallName = () => '主人',
+  getVoiceGuide = () => '',
+  getVoiceExamples = () => [],
   log = () => {},
 } = {}) {
   fs.mkdirSync(stateDir, { recursive: true });
@@ -80,7 +82,13 @@ export function createHakimiMemoryRuntime({
     getBridgeCfg: getCfg,
     runViaDsh,
     getRoleName,
+    getOwnerCallName,
     getOwnerQq,
+    getVoiceGuide: () => String((typeof getVoiceGuide === 'function' ? getVoiceGuide() : '') || getCfg()?.voiceGuide || ''),
+    getVoiceExamples: () => {
+      const a = typeof getVoiceExamples === 'function' ? getVoiceExamples() : [];
+      return Array.isArray(a) && a.length ? a : (Array.isArray(getCfg()?.voiceExamples) ? getCfg().voiceExamples : []);
+    },
     log,
   });
 

@@ -5,6 +5,11 @@
   "roleName": "AI伙伴",
   "ownerCallName": "主人",
   "ownerQQ": "",
+  "voiceGuide": "",
+  "voiceExamples": [
+    "平时八点半才醒，不喜欢被提前叫醒，以后只有明确说了几点才定闹钟。",
+    "冬至晚上和大家聊起吃汤圆，他笑着说给我留一大碗，我记下来了。"
+  ],
   "stateDir": "./state",
   "fallbackGroups": {},
   "dsh": {

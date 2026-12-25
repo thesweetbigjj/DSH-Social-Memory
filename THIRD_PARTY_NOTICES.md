@@ -1,6 +1,6 @@
 # Third-Party Notices & Upstream Attribution
 
-This project (**Hakimi Memory+**) is a standalone, enhanced derivative of the memory, member-portrait, affection, and Sleep consolidation subsystem. It strictly preserves upstream license terms and attributions.
+This project (**DSH-Social-Memory**) is a standalone, enhanced derivative of the memory, member-portrait, affection, and Sleep consolidation subsystem. It strictly preserves upstream license terms and attributions.
 
 ## 1. LeisureLake/agy-hakimipara
 - **Repository**: https://github.com/LeisureLake/agy-hakimipara

@@ -1,5 +1,5 @@
 /**
- * Hakimi Memory+ 独立记忆控制台核心垫片 + 夜间 Sleep 模型切换器 (public-memory/core-shim.js)
+ * DSH-Social-Memory 独立记忆控制台核心垫片 + 夜间 Sleep 模型切换器 (public-memory/core-shim.js)
  */
 
 (function () {

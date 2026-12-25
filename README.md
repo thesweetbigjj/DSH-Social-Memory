@@ -1,37 +1,37 @@
-# Hakimi Memory+ · 分层记忆、群友画像与真实双向好感度引擎
+# DSH-Social-Memory · AI 伙伴分层社交记忆、群友画像与真实双向好感度引擎
 
-> **零外部 npm 依赖**（纯 Node.js 22.5+ 内置 `node:sqlite`）的 AI 聊天伙伴长期记忆、立体人物画像、六级多维好感度、夜间 Sleep 离线整理与玻璃拟态 Web 控制台。
+> **零外部 npm 依赖**（纯 Node.js 22.5+ 内置 `node:sqlite`）的 AI 聊天伙伴长期社交记忆、立体人物画像、六级真实双向好感度、夜间 Sleep 离线整理与玻璃拟态 Web 控制台。
 >
-> ⚠️ **许可协议声明**：本项目衍生自 [`LeisureLake/agy-hakimipara`](https://github.com/LeisureLake/agy-hakimipara)，严格沿用上游 **`PolyForm Noncommercial License 1.0.0`**（**仅限非商业用途**），完整条款与上游致谢见 [`LICENSE`](./LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
+> ⚠️ **许可协议声明**：本项目衍生自 [`LeisureLake/agy-hakimipara`](https://github.com/LeisureLake/agy-hakimipara)，严格沿用上游 **`PolyForm Noncommercial License 1.0.0`**（**仅限个人与非商业用途**），完整条款与上游致谢见 [`LICENSE`](./LICENSE) 与 [`THIRD_PARTY_NOTICES.md`](./THIRD_PARTY_NOTICES.md)。
 
 ---
 
-## 核心特性
+## 一、核心特性
 
-1. **三层 SQLite 记忆架构（L0 / L1 / L2，永不自动遗忘）**
+1. **三层 SQLite 社交记忆架构（L0 / L1 / L2，永不自动遗忘）**
    - **L0 `raw_events`**：群聊与私聊实时消息流，带 `memory_watermarks` 水位线保护，绝不误删尚未整理的对话。
-   - **L1 `memory_facts` + FTS5 + 向量混合召回**：支持 SQLite FTS5 + 中文二元分词 BM25 + Ollama 语义向量（默认 `qwen3-embedding:0.6b`，离线自动降级本地 256 维零依赖语义向量）。已禁用 21/30 天自动淘汰与归零衰减。
-   - **L2 `member_profiles` + `member_relations`**：自动沉淀群友关系定位、别名、标签、印象摘要、人物间关系网与每日手账。
-2. **真实双向互动好感度引擎（杜绝大群潜水虚高）**
-   - **六级关系光谱（`-20 ~ 100`）**：`不喜 / 正常 / 熟悉 / 亲近 / 亲密 / 思慕` + `affinity / trust / intimacy` 三维联动。
-   - **大群围观防白嫖机制**：只有与机器人本人真实直接对话或 3 分钟内同场互动，才会累计 `interaction_count`、连续陪伴天数与突破被动上限；纯大群跟别人水群的同群路人被动封顶 `8` 分（保持「正常」）。
-   - **LLM 双向同场评估 + 代码层防虚高护栏**：专设 `collectDirectBotInteractionBundle` 仅抽样与 `is_self=1` 前后 `±3` 条真实同场互动，并按真实直接互动次数分层封顶，同时保留高好感（≥40）防崩阻尼、熟人善意斗嘴免伤保护与主人锁定保护。
-   - **跨群统一融合**：`mergeAllUsersAffectionNow()` 支持同一位群友跨多群自动融合好感与档案。
+   - **L1 `memory_facts` + FTS5 + 向量混合召回**：结合 SQLite FTS5、中文二元分词 BM25 与本地语义向量（支持 Ollama `qwen3-embedding:0.6b`，离线自动降级零依赖 256 维本地语义向量）。已禁用 21/30 天自动淘汰与归零衰减。
+   - **L2 `member_profiles` + `member_relations`**：自动沉淀群友关系定位、外号别名、标签、第一人称印象摘要、人物间显式关系网与每日手账。
+2. **真实双向互动好感度引擎（根治大群围观虚高）**
+   - **六级关系光谱（`-20 ~ 100`）**：`不喜 / 正常 / 熟悉 / 亲近 / 亲密 / 思慕`，配套 `affinity / trust / intimacy` 三维分值。
+   - **大群潜水防白嫖**：只有与机器人本人直接互动或 3 分钟内同场接话，才会累计 `interaction_count`、连续陪伴天数并突破被动上限；纯大群里跟别人水群的路人被动封顶 **`8` 分（正常）**。
+   - **双向同场抽样 + 防虚高硬护栏**：专设 `collectDirectBotInteractionBundle` 仅抽取与机器人本体（`is_self=1`）前后 `±3` 条的真实同场对话，并按真实直接互动次数分层封顶（0 次 ≤12、1~3 次 ≤26、4~8 次 ≤32、≥15 次完全放开），保留高好感（≥40）负向阻尼、熟人善意斗嘴免伤保护与主人锁定保护。
+   - **跨群统一融合**：`mergeAllUsersAffectionNow()` 支持同一位群友跨多个群自动统一好感与档案，不分裂。
 3. **干净隔离的夜间 Sleep 离线整理**
-   - 每次整理强制 `freshSession: true`，彻底根治多群/私聊跨会话串线泄漏。
+   - 每次整理强制 `freshSession: true`，彻底根治跨群/私聊复用上下文草稿导致的记忆串线。
    - 独立未整理画像扫描 `listUnconsolidatedProfiles`，解决大群空画像死锁。
-   - 可选群聊唤醒带入主人私聊记忆（`includeOwnerPrivate: true`），显式标注 `[私聊·自判是否提及]`，让角色自己判断公开场合说不说。
+   - 群聊唤醒支持在场多发言人名册 + 人物关系网注入，并可选开启 `includeOwnerPrivate` 将主人私聊相关记忆标 `[私聊·自判是否提及]` 带入群聊，由角色自行拿捏说不说。
 4. **独立玻璃拟态可视化控制台（`public-memory/`）**
-   - 开箱即用，支持记忆事实检索/编辑/归档、群友立体画像与别名维护、多维好感榜单与日志审计、关系羁绊 Canvas 星图、冲突仲裁、DLQ 重放与 Sleep 模型切换。
+   - 开箱即用，支持事实检索/编辑/归档、群友立体画像与别名维护、多维好感榜单与日志审计、关系羁绊 Canvas 星图、冲突仲裁、DLQ 重放与 Sleep 模型切换。
 
 ---
 
-## 快速开始（零依赖，无需 `npm install`）
+## 二、快速开始（零依赖，无需 `npm install`）
 
 环境要求：**Node.js >= 22.5.0**（内置 `node:sqlite`）。
 
 ```bash
-# 1. 复制示例配置（可选，按需填写你的 roleName / ownerQQ / consoleToken）
+# 1. 复制示例配置，填入你的 roleName / ownerCallName / ownerQQ / voiceGuide
 cp config.example.json config.json
 
 # 2. 直接启动独立控制台
@@ -44,7 +44,73 @@ node server.js
 
 ---
 
-## 作为模块嵌入你的 QQ / OneBot / DSH 机器人
+## 三、记忆写入口吻规范与自定义说明（必读）
+
+很多记忆插件写出来的记忆读起来像“冷冰冰的心理评估报告”（例如 *“该用户呈现出外冷内热的反差特征，综合来看活人感十足”*），放进角色上下文反而会毁掉人设。
+
+### 1. 本项目默认的记事口吻原则
+内置在 [`src/sleep-llm.js`](./src/sleep-llm.js) 的默认 `buildFirstPersonVoiceGuide` 强制要求 Sleep 整理和群友画像遵守以下 6 条规范：
+- **第一人称「我」直白口语**：像活人在自己手机小本子上随手记事，短句收干净，说事就直说；严禁第三人称档案腔与 AI 评语套话。
+- **固定称呼约定**：针对 `ownerQQ` 对应的主人，统一按 `ownerCallName`（如 `主人` / `哥哥` / 昵称）称呼，自称只用「我」，不自称「机器人」「本 AI」。
+- **记原话不脑补**：保留对方的原话、外号、具体事件和梗，不凭空编造，也不擅自脑补心理活动。
+- **区分同类 AI**：如果群里其他群友也养了同款或同名 AI，严禁把别人家的 AI 当成本人。
+- **纯文本简洁排版**：不输出 Markdown 标记，尽量避免生硬破折号，方便直接注入对话系统提示词。
+
+### 2. 零改代码自定义成你自己的角色口吻
+直接在 `config.json` 中配置以下 4 个字段即可（详见 [`config.example.json`](./config.example.json)）：
+
+```json
+{
+  "roleName": "你的角色名",
+  "ownerCallName": "角色对你的称呼",
+  "ownerQQ": "你的QQ号（可选，用于保护与称呼对齐）",
+  "voiceGuide": "（可选）留空则用内置第一人称直白口语；填自定义规范即可覆盖为傲娇/高冷/元气/吐槽系记事风格",
+  "voiceExamples": [
+    "（可选）放 1~3 句你角色亲口说过或写过的短句，模型会立刻对齐语感"
+  ]
+}
+```
+
+> 💡 **旧库迁移小贴士**：如果你之前已经积累了一批“第三方报告腔”旧记忆，项目内置了 `POST /api/memory-v2/rewrite-first-person` 接口，支持把后台生成的旧画像、群纪要与事实一键改写为第一人称口语（同时保护手动写入的长期记忆不被覆盖）。
+
+---
+
+## 四、部署与使用必读注意事项（避坑指南）
+
+1. **为什么大群里某些话很多的群友，好感度却只有 8 分？**
+   - 这是**刻意设计的防虚高规则**。大群里很多人只是在跟别人水群、从未与你的 AI 直接对话，被动升温最高只到 `8` 分（正常脸熟）；只有真正与你的 AI 发生直接互动或 3 分钟内同场接话，才会涨过 8 分并进入夜间 LLM 深度好感评估。
+2. **多 AI 共处同一个群时，注意避免同名串扰**
+   - 如果所在大群里大家都在养同款 AI（甚至都叫同一个昵称），不要只靠“消息里出现昵称”判定好感。本项目已通过 `is_self=1` 真实同场窗口抽样 + 评估器防同类提示词把串扰压到最低。
+3. **群聊与私聊记忆的边界控制（`includeOwnerPrivate`）**
+   - 默认 `includeOwnerPrivate: false`（物理隔离，群聊完全看不到私聊记忆）。
+   - 如果你希望角色在群里不要像“切了脑子失忆一样”，可在调用 `renderSpeakerPortraitHint` 时传 `includeOwnerPrivate: true`：系统会把最相关的至多 3 条主人私聊记忆加上 `[私聊·自判是否提及]` 标签送给角色，由角色自己判断在群里该不该说。
+4. **Sleep 整理模型与向量检索配置**
+   - **Sleep 模型**：推荐挂便宜快速的 Flash / Chat 模型（如 DeepSeek Flash / OpenAI 兼容直连或 DSH 托管会话）；若未配置 LLM，基础的 L0 记录、FTS5 检索、BM25 召回与 0-Token 规则整理依然可以正常运行。
+   - **语义向量**：本机如装有 Ollama 并拉取了 `qwen3-embedding:0.6b`（`http://127.0.0.1:11434/api/embed`，1024 维，常驻显存仅约 1 GB、闲时 GPU 算力 0%），会自动启用语义向量混合召回；**没装 Ollama 时自动无缝降级为内置 256 维零依赖本地向量**，不报错。
+5. **永不自动遗忘模式下的数据安全与备份**
+   - 本项目已禁用 21/30 天自动删记忆，随着聊天增长 `state/memory-v2.sqlite` 会成为角色最珍贵的资产，**强烈建议定期冷备份整个 `state/` 目录**。
+   - `.gitignore` 已默认忽略 `state/`、`*.sqlite*`、`config.json` 与 `.env`，**严禁**把包含真实聊天记录、群友 QQ 号或 API Key 的文件提交到公开仓库。
+
+---
+
+## 五、进阶架构参考：搭配「台账 + 本地向量库」组成三层完整记忆体系
+
+在长期运行 AI 伴侣的实战中，**没有任何单一记忆机制能包打天下**。如果你正在使用 DSH（DeepSeek Harness）或自建多会话 Agent 框架，推荐把本仓库作为「**社交记忆层**」，与另外两套轻量机制物理分工、协同工作：
+
+| 层次 | 推荐组件 | 核心职责（各管一摊，互不混写） | 检索方式与优势 |
+| :--- | :--- | :--- | :--- |
+| **第一层 · 社交与人际记忆** | **本仓库 (`DSH-Social-Memory`)** | 管「**认识谁、跟谁有多熟、群里聊过什么**」：群聊/私聊流水、群友立体画像、人物关系网、真实双向好感度、夜间 Sleep 沉淀 | SQLite FTS5 + BM25 + 向量混合召回；支持多群统一鱼脑与可视化管理 |
+| **第二层 · 自我状态与原则账本** | **轻量 Markdown 台账（Ledger）** | 管「**我现在是谁、手头记着哪些硬约定与近期主线**」：每轮记录最核心的活状态，过长时归档旧条只留指针 | 每次上下文压缩/重启后整份或按块重注，彻底避免长会话“越压越飘” |
+| **第三层 · 长历史原话/日记联想** | **独立本地语义向量库（如 Ollama `qwen3-embedding:0.6b`）** | 管「**几周前聊过的长段原话、写过的日记与随记**」：把角色过往长文本按段切片建本地只读向量索引 | **长文档/跨周主题联想交给向量库**；**20~30 字精确短句原话交给全文检索/grep**，两者互补 |
+
+**三条实战落地原则**：
+1. **角色与开发者各自独立建账**：如果你一边维护工程、一边养 AI 伴侣，务必把“工程开发台账”与“角色个人记忆/向量库”物理隔离，绝不互相混写或让角色读到内部运维日志。
+2. **检索尺子别用错**：语义向量库擅长跨话题、跨措辞的长文本联想（如找“上次聊冬天吃火锅那段”）；但如果要精确查某句 20 字原话或某个编号，请走 FTS5 / 关键词全扫。
+3. **隐私数据物理留在本地**：三层记忆全部纯本地运行（SQLite + 本地 Markdown + 本地 Ollama），聊天原话与群友画像绝不上云，也绝不进入 Git 源码仓库。
+
+---
+
+## 六、作为模块嵌入你的 QQ / OneBot / DSH 机器人
 
 ```js
 import { createHakimiMemoryRuntime } from './src/index.js';
@@ -54,6 +120,8 @@ const memory = createHakimiMemoryRuntime({
   stateDir: './state',
   getCfg: () => ({
     ownerQQ: '你的QQ号',
+    voiceGuide: '',
+    voiceExamples: [],
     socialV2: {
       affection: {
         enabled: true,
@@ -94,7 +162,7 @@ const hint = memory.renderSpeakerPortraitHint({
 
 ---
 
-## 相比原版的重点修复与增强
+## 七、相比原版的重点修复与增强
 
 - **修复跨 scope 私聊泄漏**：`sleep-llm.js` 强制 `freshSession: true`，避免 Sleep 整理复用上下文草稿导致私聊事实误写入群聊。
 - **修复全员卡死 24 分**：开启 `autoBackgroundEval` 并在夜间 Sleep 接入自动 LLM 好感评估与跨群融合键 `mergeAllUserAffection`。
@@ -102,17 +170,11 @@ const hint = memory.renderSpeakerPortraitHint({
 - **修复画像整理死锁与控制台截断**：新增 `listUnconsolidatedProfiles` 按发言量优先补齐空画像；列表优先展示已有真实画像的成员。
 - **修复 `interaction_count` 恒为 0**：`recordEvent` 统一兼容 `atBot` 与 `isDirectToBot`，并自动识别私聊与 3 分钟内同场接话。
 - **修复未整理消息被提前裁剪**：`raw_events` 裁剪新增 `memory_watermarks` 保护。
+- **支持可配置第一人称记忆口吻**：新增 `voiceGuide` / `voiceExamples` 配置项，开箱即用且零改代码适配任意角色人设。
 
 ---
 
-## 隐私与安全提醒
-
-- `.gitignore` 已默认排除 `state/`、`*.sqlite*`、`config.json` 与 `.env`。
-- **请勿**将包含真实聊天记录、群友 QQ 号或 API Key 的数据库和配置文件提交到公开仓库。
-
----
-
-## 协议与上游致谢
+## 八、协议与上游致谢
 
 本项目采用 **[`PolyForm Noncommercial License 1.0.0`](./LICENSE)**（仅限个人/非商业用途；修改与再分发时须保留原许可协议与 `Required Notice`）：
 

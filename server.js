@@ -1,5 +1,5 @@
 /**
- * Hakimi Memory+ Standalone HTTP Server & Memory Console
+ * DSH-Social-Memory Standalone HTTP Server & Memory Console
  * Zero external npm dependencies (requires Node.js >= 22.5 with built-in node:sqlite).
  *
  * Usage:
@@ -46,6 +46,8 @@ const runtime = createHakimiMemoryRuntime({
   getCfg: () => cfg,
   getRoleName: () => String(cfg.roleName || 'AI伙伴'),
   getOwnerCallName: () => String(cfg.ownerCallName || '主人'),
+  getVoiceGuide: () => String(cfg.voiceGuide || ''),
+  getVoiceExamples: () => (Array.isArray(cfg.voiceExamples) ? cfg.voiceExamples : []),
   log: (...args) => console.log(new Date().toISOString(), ...args),
 });
 
@@ -113,7 +115,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && url.pathname === '/healthz') {
       return sendJson(res, {
         ok: true,
-        service: 'hakimi-memory-plus',
+        service: 'dsh-social-memory',
         roleName: cfg.roleName || 'AI伙伴',
         stateDir: path.relative(ROOT, STATE_DIR) || './state',
       });
@@ -213,7 +215,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, HOST, () => {
-  console.log(`✅ Hakimi Memory+ Console running at http://${HOST}:${PORT}/memory`);
+  console.log(`✅ DSH-Social-Memory Console running at http://${HOST}:${PORT}/memory`);
   console.log(`   State Dir: ${STATE_DIR}`);
 });
 
