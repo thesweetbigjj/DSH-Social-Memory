@@ -592,7 +592,9 @@ export function createAffectionModule(ctx) {
       db.prepare(`
         UPDATE member_profiles
         SET affinity = ?, trust = ?, intimacy = ?, emotion_imprint_json = ?, milestones_json = ?,
-            affinity_updated_at = ?, nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END, updated_at = ?
+            affinity_updated_at = ?,
+            nickname = CASE WHEN COALESCE(nickname_locked, 0) = 1 AND nickname <> '' THEN nickname WHEN ? <> '' THEN ? ELSE nickname END,
+            updated_at = ?
         WHERE group_id = ? AND user_id = ?
       `).run(
         calc.afterScore,

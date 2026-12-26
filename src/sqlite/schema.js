@@ -263,6 +263,7 @@ export function initSchemaAndMigrate(ctx) {
     ['dm_summary_source', "TEXT NOT NULL DEFAULT ''"],
     ['jokes_json', "TEXT NOT NULL DEFAULT '[]'"],
     ['affinity_locked', 'INTEGER NOT NULL DEFAULT 0'],
+    ['nickname_locked', 'INTEGER NOT NULL DEFAULT 0'],
     ['affinity_note', "TEXT NOT NULL DEFAULT ''"],
     ['affinity_updated_at', 'INTEGER NOT NULL DEFAULT 0'],
     ['trust', 'REAL NOT NULL DEFAULT 0'],
@@ -463,7 +464,11 @@ export function initSchemaAndMigrate(ctx) {
     INSERT INTO member_profiles(group_id, user_id, nickname, summary, tags_json, msg_count, interaction_count, affinity, last_seen_at, updated_at)
     VALUES (?, ?, ?, '', '[]', 1, ?, MIN(?, ?), ?, ?)
     ON CONFLICT(group_id, user_id) DO UPDATE SET
-      nickname = CASE WHEN excluded.nickname <> '' THEN excluded.nickname ELSE member_profiles.nickname END,
+      nickname = CASE
+        WHEN COALESCE(member_profiles.nickname_locked, 0) = 1 AND member_profiles.nickname <> '' THEN member_profiles.nickname
+        WHEN excluded.nickname <> '' THEN excluded.nickname
+        ELSE member_profiles.nickname
+      END,
       msg_count = member_profiles.msg_count + 1,
       interaction_count = member_profiles.interaction_count + excluded.interaction_count,
       affinity = CASE

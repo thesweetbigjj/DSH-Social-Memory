@@ -778,7 +778,7 @@ export function createRetrievalModule(ctx) {
         }
       } else if (Number(row.no_inject) === 1) {
         reasonCode = 'no_inject_card';
-        reason = '📌 永久不自动注入卡（仅猫猫主动 <lookup> 时调阅）';
+        reason = '📌 永久不自动注入卡（仅主动 <lookup> 时调阅）';
       } else if (!isPrivate && !scopes.includes(row.scope)) {
         reasonCode = 'other_group_isolated';
         reason = `跨群作用域隔离 (${row.scope})`;

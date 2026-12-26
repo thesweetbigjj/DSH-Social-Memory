@@ -964,7 +964,7 @@ export function buildPrivateCrossGroupMemory({
   if (blocks.length === 0) return '';
 
   const header = isOwner
-    ? '【跨端与跨群近期记忆（主人视野 · 以下是你在QQ/微信/桌宠与各群刚聊过的内容，共用同一颗猫猫脑子）】'
+    ? '【跨端与跨群近期记忆（主人视野 · 以下是你在QQ/微信/桌宠与各群刚聊过的内容，共用同一份记忆）】'
     : '【共同群聊记忆（你与对方在共同群里的近期互动与印象；绝不提及对方不在的其他群）】';
 
   const joined = `${header}\n${blocks.join('\n')}`;
