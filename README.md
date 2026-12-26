@@ -197,10 +197,29 @@ const hint = memory.renderSpeakerPortraitHint({
 - **修复未整理消息被提前裁剪**：`raw_events` 裁剪新增 `memory_watermarks` 保护。
 - **支持可配置第一人称记忆口吻**：新增 `voiceGuide` / `voiceExamples` 配置项，开箱即用且零改代码适配任意角色人设。
 - **模块化存储架构解耦**：将原 311 KB 单文件 `src/memory-sqlite.js` 拆分为 `src/sqlite/` 下 11 个单一职责子模块（`utils` / `schema` / `identity` / `events-history` / `facts-embeddings` / `affection` / `profiles` / `retrieval` / `wiki-dlq` / `sleep` / `analytics-backfill`），保留原入口 100% 向后兼容。
+- **零 LLM 高速混合检索与护栏升级**：支持长文档无损存储（`kind: 'document'` + `openVerbatim` 原文回读）、SQLite FTS5 `bm25()` 全历史召回不截断老记忆、英文轻词干、轻量 2-Hop 关系/别名桥接、显式序次/章节截断、全链路否定约束极性对齐、向量准入门控（抗窄锥坍缩与向量悖论）、CRAG-lite 分级门控（`strict` / `soft` / `off`）、`preserveDocOrder` 章节原序还原以及可选 `rerankFn` 回调钩子。
 
 ---
 
-## 八、协议、禁止条款与上游致谢
+## 八、开源自测基准成绩（AgentSoul Unified Benchmark v4.0 · 零 LLM Layer-1）
+
+在冻结语料（`seed=42 / 20261217`、零 LLM 调用、零源码特化硬编码）下，本仓库内置 `T1–T13` 护栏单测 **`13/13 PASS`**、30 题社交记忆评测 **`30/30 (100.0% / MRR 1.000 / 隐私泄漏 0.0%)`**，并在 AgentSoul v4.0 六赛道上取得如下自测成绩（按 `agentsoul.ink` Layer-1 五维公式 `mean((T1+T2+T5)/3, T3_MechAcc, (T4_R5+T4_StaleSup+T4_NegTop1)/3, T4_AbsRec, (T6_54Q+T6_WholePaper)/2)` 核算，严格物理分轨披露）：
+
+| 赛道 / 维度 | 纯词法（0 向量 · 零外部依赖） | 混合检索（本地 CPU `qwen3-embedding:0.6b` 1024d） |
+| :--- | :---: | :---: |
+| **T1 · LongMemEval_S (48Q)** | R@5 **79.13%** / Hit@5 90.00% / MRR 87.50% | R@5 **79.96%** / Hit@5 90.00% / MRR 87.50% |
+| **T2 · LoCoMo-10 Core (120Q)** | Core R@5 **73.61%** / Hit@5 78.33% / MRR 65.54% | Core R@5 **76.32%** / Hit@5 80.83% / MRR 65.00% |
+| **T3 · CN-CausalChain (208Q)** | EvRec **72.60%** / MechAcc **26.92%** | EvRec **80.29%** / MechAcc **29.33%** |
+| **T4 · Local-Governance (80Q)** | R@5 **96.88%** / Stale 93.75% / Neg **100%** / Abs **100%** (`6.9ms`) | R@5 **100%** / Stale **100%** / Neg **100%** / Abs **100%** / MRR **92.32%** (`3.9ms`) |
+| **T5 · BEAM 100K (80Q)** | R@8 **56.99%** / Hit@8 69.44% | R@8 **56.18%** / Hit@8 70.83% / MRR 48.01% |
+| **T6 · Paper-Reconstruct (54Q + WholePaper)** | 54Q **75.93%** / WholePaper **91.92%** (Cov 100%, 污染 0%) | 54Q **75.93%** (`8.3ms`) / WholePaper **91.92%** |
+| **Layer-1 五维确定性总分** | **75.53%**（中位 P95 `~16ms`） | **76.82%**（中位 P95 `~27ms`） |
+
+> 披露说明：以上混合轨嵌入模型为本机 Ollama CPU-only `qwen3-embedding:0.6b (1024d)`，与 AgentSoul Shared-BGE (`bge-small-zh-v1.5 512d`) 严格分轨；纯词法轨为 100% 零向量、零外部依赖原生实测。
+
+---
+
+## 九、协议、禁止条款与上游致谢
 
 本项目采用与上游完全一致的 **[`PolyForm Noncommercial License 1.0.0`](./LICENSE)**（仅限个人/非商业用途；修改与再分发时须保留原许可协议与 `Required Notice`）：
 
