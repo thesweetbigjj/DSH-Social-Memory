@@ -609,6 +609,8 @@ export function createRetrievalModule(ctx) {
     embedTimeoutMs = 0,
     timing = null,
     vectorWeight = 0.35,
+    minVectorSim = undefined,
+    minVectorContrast = undefined,
   } = {}) {
     if (ctx.closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
@@ -728,44 +730,97 @@ export function createRetrievalModule(ctx) {
     }
 
     const baseVw = Math.min(0.85, Math.max(0.05, Number(vectorWeight) || 0.35));
-    // 向量融合对比度门控（吸收 agentsoul.ink「向量悖论」结论）：
-    // 若向量召回 Top1 绝对相似度偏低，或 Top1 与背景均值拉开不足（窄锥坍缩/无区分度噪声），
-    // 自动压低向量权重让位于 BM25 精确词法，避免无门槛硬混向量拖累召回准确率。
+    // 向量准入门控（Admission Gate · 解决「向量悖论」与无答案题拒答漏水）：
+    // 1) 仅靠降权无法阻止 RRF 归一化把无关向量顶进结果集（尤其当词法 textHits 为空或不足 limit 时）；
+    // 2) 以背景中位数 bgBaseline 计算尖峰对比度 contrast = topSim - bgBaseline，
+    //    在窄锥坍缩（高底噪、低对比度）或绝对相似度不足时直接拒入向量路，
+    //    并在准入后按自适应行门槛 rowFloor 剔除尾部低相关向量噪声。
     const simValues = [...vecScoreMap.values()].filter((v) => Number.isFinite(v) && v > 0.05).sort((a, b) => b - a);
-    let vw = baseVw;
-    if (!simValues.length) {
-      vw = 0.05;
-    } else {
-      const topSim = simValues[0];
-      const bgSlice = simValues.length > 2 ? simValues.slice(1, Math.min(simValues.length, 16)) : simValues;
-      const meanSim = bgSlice.reduce((acc, x) => acc + x, 0) / bgSlice.length;
-      const contrast = topSim - meanSim;
-      if (topSim < 0.32 || (simValues.length >= 5 && topSim < 0.50 && contrast < 0.04)) {
-        vw = 0.05;
-      } else if (topSim < 0.45 && contrast < 0.07) {
-        vw = Math.min(baseVw, 0.18);
+    let vw = 0;
+    let vectorAdmitted = false;
+    let topSim = 0;
+    let bgBaseline = 0;
+    let contrast = 0;
+    let rowFloor = 1;
+
+    if (simValues.length > 0) {
+      topSim = simValues[0];
+      if (simValues.length >= 5) {
+        const mid = Math.floor(simValues.length / 2);
+        bgBaseline = simValues.length % 2 === 1
+          ? simValues[mid]
+          : (simValues[mid - 1] + simValues[mid]) / 2;
+      } else if (simValues.length >= 2) {
+        const bgSlice = simValues.slice(1);
+        bgBaseline = bgSlice.reduce((acc, x) => acc + x, 0) / bgSlice.length;
+      }
+      contrast = Math.max(0, topSim - bgBaseline);
+
+      const hasLexicalHits = textHits.length > 0;
+      const defaultAbsGate = hasLexicalHits ? 0.42 : 0.48;
+      const absGate = Number.isFinite(Number(minVectorSim))
+        ? Math.max(0.05, Math.min(0.99, Number(minVectorSim)))
+        : defaultAbsGate;
+      const defaultContrastGate = topSim >= 0.65 ? 0.04 : 0.06;
+      const contrastGate = Number.isFinite(Number(minVectorContrast))
+        ? Math.max(0, Math.min(0.5, Number(minVectorContrast)))
+        : defaultContrastGate;
+
+      const passesAbs = topSim >= absGate;
+      const passesContrast = simValues.length < 4 || topSim >= 0.78 || contrast >= contrastGate;
+      if (passesAbs && passesContrast) {
+        vectorAdmitted = true;
+        rowFloor = (simValues.length >= 4 && topSim < 0.78)
+          ? Math.max(absGate * 0.9, bgBaseline + contrastGate, topSim - 0.18)
+          : Math.max(absGate, topSim - 0.18);
+        vw = (topSim < 0.52 && contrast < 0.09) ? Math.min(baseVw, 0.18) : baseVw;
       }
     }
-    const tw = 1 - vw;
+
     const nowMs = Date.now();
     const factDecay = (row) => computeMemoryDecayFactor(
       Number(row.updated_at) || Number(row.created_at) || 0,
       nowMs,
       { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
     );
-    const vecRanked = [...candidateMap.values()]
-      .filter((r) => (vecScoreMap.get(r.id) || 0) > 0.05)
-      .sort((a, b) => (vecScoreMap.get(b.id) || 0) - (vecScoreMap.get(a.id) || 0));
-    const pinnedList = [...candidateMap.values()]
-      .filter((r) => Number(r.importance) >= 5)
-      .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
+    const vecRanked = vectorAdmitted
+      ? [...candidateMap.values()]
+        .filter((r) => (vecScoreMap.get(r.id) || 0) >= rowFloor)
+        .sort((a, b) => (vecScoreMap.get(b.id) || 0) - (vecScoreMap.get(a.id) || 0))
+      : [];
+    // 主动按需检索（includeNoInject=true）与 recall() 保持一致，绝不夹带无关 ★5 置顶
+    const pinnedList = includeNoInject
+      ? []
+      : [...candidateMap.values()]
+        .filter((r) => Number(r.importance) >= 5 && (isPrivate || !cleanOwner || !r.owner_uid || String(r.owner_uid) === cleanOwner))
+        .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
+
+    if (timing) {
+      timing.vectorAdmitted = vectorAdmitted;
+      timing.vectorTopSim = Math.round(topSim * 10000) / 10000;
+      timing.vectorContrast = Math.round(contrast * 10000) / 10000;
+      timing.vectorRowFloor = vectorAdmitted ? Math.round(rowFloor * 10000) / 10000 : null;
+      timing.vectorKept = vecRanked.length;
+    }
+
+    if (textHits.length === 0 && vecRanked.length === 0 && pinnedList.length === 0) {
+      return [];
+    }
+
+    const tw = vecRanked.length > 0 ? (1 - vw) : 1;
+    const rrfChannels = [];
+    if (textHits.length > 0) {
+      rrfChannels.push({ items: textHits, weight: tw * 2.2 });
+    }
+    if (vecRanked.length > 0) {
+      rrfChannels.push({ items: vecRanked, weight: vw * 2.2 });
+    }
+    if (pinnedList.length > 0) {
+      rrfChannels.push({ items: pinnedList, weight: 0.5 });
+    }
 
     return fuseRrfAndMmr(
-      [
-        { items: textHits, weight: tw * 2.2 },
-        { items: vecRanked, weight: vw * 2.2 },
-        ...(pinnedList.length ? [{ items: pinnedList, weight: 0.5 }] : []),
-      ],
+      rrfChannels,
       {
         limit: lim,
         getId: (r) => r.id,

@@ -497,3 +497,88 @@ test('T8: 模块化拆分兼容验收（src/sqlite/* 11 大子域与全部导出
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T9: 向量准入门控（抗向量悖论、窄锥无答案拒答、OOV 语义挽救与 includeNoInject 置顶隔离）', async () => {
+  const dir = makeTempDir();
+  const engine = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => '10000001' });
+  try {
+    // 构造 8 条记忆（含 1 条 ★5 置顶核心）+ 模拟中文嵌入模型窄锥空间（任意不相关句余弦相似度均落在 0.47~0.54）
+    const makeNarrowConeVec = (simToAxis0, extraAxis = 1) => {
+      const v = new Array(8).fill(0);
+      v[0] = simToAxis0;
+      v[extraAxis] = Math.sqrt(Math.max(0, 1 - simToAxis0 * simToAxis0));
+      return v;
+    };
+    const factsData = [
+      { content: '群规核心置顶：每周五晚八点一起复盘项目进度。', importance: 5, vec: makeNarrowConeVec(0.51, 1) },
+      { content: '阿辰写代码一定要配一杯无糖冰美式，不然会犯困。', importance: 4, vec: makeNarrowConeVec(0.50, 2) },
+      { content: '小橘对芒果严重过敏，下午茶绝不能点杨枝甘露。', importance: 4, vec: makeNarrowConeVec(0.52, 3) },
+      { content: '林深家养了一只叫煤球的纯黑英短猫，最爱踩键盘。', importance: 4, vec: makeNarrowConeVec(0.49, 4) },
+      { content: '北风最近迷上手冲耶加雪菲咖啡，还买了磨豆机。', importance: 3, vec: makeNarrowConeVec(0.48, 5) },
+      { content: '团子睡前必听久石让的钢琴曲助眠。', importance: 3, vec: makeNarrowConeVec(0.47, 6) },
+      { content: '昨天下午下了一阵太阳雨，彩虹挂了十分钟。', importance: 2, vec: makeNarrowConeVec(0.53, 7) },
+      { content: '群友讨论过机械键盘红轴和茶轴哪个更适合深夜打字。', importance: 2, vec: makeNarrowConeVec(0.54, 1) },
+    ];
+    const ids = [];
+    for (const item of factsData) {
+      const res = engine.addFact({
+        scope: 'group:400001',
+        category: '测试',
+        content: item.content,
+        importance: item.importance,
+      });
+      assert.ok(res.ok && res.id > 0);
+      engine.upsertFactEmbedding({ factId: res.id, model: 'mock-cone', vector: item.vec });
+      ids.push(res.id);
+    }
+
+    // 1) 无答案题 + 窄锥高底噪（所有文档 sim 在 0.47~0.54、对比度 < 0.06）：
+    //    includeNoInject=true 时必须干净拒答返回 []，且不夹带 ★5 置顶
+    const tAbstain = {};
+    const abstainHits = await engine.recallAsync({
+      scope: 'group:400001',
+      query: '翡翠岛埋藏的五百枚金币在哪',
+      limit: 5,
+      includeNoInject: true,
+      timing: tAbstain,
+      embedFn: async () => [1, 0, 0, 0, 0, 0, 0, 0],
+    });
+    assert.equal(abstainHits.length, 0, `窄锥无答案题应严格拒答返回 []，实际返回 ${abstainHits.length} 条`);
+    assert.equal(tAbstain.vectorAdmitted, false, '低对比度窄锥底噪应被向量准入门控拦截');
+
+    // 2) 词法精准命中 1 条 + 向量侧仍是平底噪（向量悖论场景）：
+    //    必须仅返回词法命中的 1 条，绝不能用低对比度向量噪声填满剩余 limit 槽位
+    const tParadox = {};
+    const lexicalOnlyHits = await engine.recallAsync({
+      scope: 'group:400001',
+      query: '煤球纯黑英短猫',
+      limit: 5,
+      includeNoInject: true,
+      timing: tParadox,
+      embedFn: async () => [1, 0, 0, 0, 0, 0, 0, 0],
+    });
+    assert.equal(lexicalOnlyHits.length, 1, `词法精准命中 1 条且向量无区分度时不应塞入噪声，实际=${lexicalOnlyHits.length}`);
+    assert.ok(lexicalOnlyHits[0].content.includes('煤球'), '唯一命中应是词法精确命中的英短猫事实');
+    assert.equal(tParadox.vectorAdmitted, false, '无区分度向量通道应被门控屏蔽，零稀释');
+
+    // 3) 真正语义同义 OOV 挽救（词法零重合，但目标文档在 axis 3 上有尖峰相似度 ~0.88，其余背景 ~0.35）：
+    //    必须精准救出目标 1 条，且其余 7 条背景噪声全部被 rowFloor 挡在门外
+    const oovQueryVec = [0.60, 0, 0, 0.80, 0, 0, 0, 0];
+    // 计算：小橘(vec=[0.52,0,0,0.854]) dot oovQueryVec ≈ 0.995；其余文档 dot ≈ 0.30~0.32
+    const tOov = {};
+    const oovHits = await engine.recallAsync({
+      scope: 'group:400001',
+      query: '热带水果禁忌排查',
+      limit: 5,
+      includeNoInject: true,
+      timing: tOov,
+      embedFn: async () => oovQueryVec,
+    });
+    assert.equal(oovHits.length, 1, `OOV 语义尖峰应仅救出真正高相关 1 条，不混入 7 条底噪，实际=${oovHits.length}`);
+    assert.ok(oovHits[0].content.includes('芒果严重过敏'), 'OOV 语义挽救应精准命中芒果过敏事实');
+    assert.equal(tOov.vectorAdmitted, true, '高相似度高对比度尖峰应通过向量准入门控');
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
