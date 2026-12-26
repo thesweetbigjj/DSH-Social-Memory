@@ -56,9 +56,9 @@ export function createRetrievalModule(ctx) {
 
   function normalizedVector(raw) {
     if (!Array.isArray(raw) || !raw.length) return null;
-    const values = Float64Array.from(raw, x => Number(x) || 0);
+    const values = Float32Array.from(raw, x => Number(x) || 0);
     let sum = 0;
-    for (let i = 0; i < values.length; i++) sum += values[i] ** 2;
+    for (let i = 0; i < values.length; i++) sum += values[i] * values[i];
     const norm = Math.sqrt(sum);
     if (!Number.isFinite(norm) || !norm) return null;
     for (let i = 0; i < values.length; i++) values[i] /= norm;
@@ -98,7 +98,7 @@ export function createRetrievalModule(ctx) {
         vectors.set(id, hit);
         if (raw.length <= 131072) {
           factVectors.set(id, hit);
-          if (factVectors.size > 384) factVectors.delete(factVectors.keys().next().value);
+          if (factVectors.size > 4096) factVectors.delete(factVectors.keys().next().value);
         }
       }
     }
@@ -630,6 +630,7 @@ export function createRetrievalModule(ctx) {
     vectorWeight = 0.35,
     minVectorSim = undefined,
     minVectorContrast = undefined,
+    maxVectorScan = 2000,
   } = {}) {
     if (ctx.closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
@@ -696,16 +697,16 @@ export function createRetrievalModule(ctx) {
 
     const vecScoreMap = new Map();
     const candidateMap = new Map(textHits.map(r => [r.id, r]));
+    const vectorLimit = Math.min(8000, Math.max(150, Number(maxVectorScan) || 2000));
+    const hydrateLimit = Math.min(80, Math.max(24, lim * 4));
     // Read metadata, misses and matched facts from one snapshot. Never keep a
     // transaction open across the asynchronous embedding request.
     db.exec('SAVEPOINT vector_recall');
     try {
       const filters = `f.archived = 0 AND ${noInjectClauseF} AND ${visClause}`;
-      const vectorLimit = 150;
       let embRows;
       if (!ownerClause) {
-        // 只探测排名最靠前的一批，限制稀疏向量库的随机回表次数。
-        const probeLimit = 192;
+        const probeLimit = Math.min(8192, Math.round(vectorLimit * 1.25));
         const select = `SELECT f.id, f.importance, f.updated_at, f.scope, f.visibility, f.owner_uid
           FROM memory_facts f INDEXED BY idx_facts_recall_rank WHERE ${filters} AND f.scope = ?`;
         const sql = scopes.map(() => select).join(' UNION ALL ');
@@ -728,15 +729,17 @@ export function createRetrievalModule(ctx) {
       if (!embRows.length) return textHits.slice(0, lim);
 
       const vectors = loadFactVectors(embRows, timing);
-      const extraIds = [];
+      const topExtra = [];
       for (const { id } of embRows) {
         const sim = scoreFact(vectors.get(id)?.vector, unitQuery);
         if (sim <= 0.05) continue;
         vecScoreMap.set(id, sim);
-        if (!candidateMap.has(id)) extraIds.push(id);
+        if (!candidateMap.has(id)) topExtra.push({ id, sim });
       }
-      // Preserve tie order from the ranked query, including pinned memories.
-      if (extraIds.length) {
+      // 仅对 Top-N 高相似新候选回表读取完整行（避免扫描 2000 条向量时把 1000+ 低分噪声全回表拖慢 P95）
+      if (topExtra.length) {
+        topExtra.sort((a, b) => b.sim - a.sim);
+        const extraIds = topExtra.slice(0, hydrateLimit).map((x) => x.id);
         const facts = readMatchedFacts.all(JSON.stringify(extraIds));
         for (const row of facts) {
           row.vector_json = vectors.get(row.id).raw;

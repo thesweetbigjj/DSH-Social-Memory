@@ -24,8 +24,21 @@ const STOPWORDS = new Set([
   '不', '要', '去', '来', '说', '看', '把', '被', '给', '让', '个', '人',
   '什么', '怎么', '怎么办', '如何', '怎样', '哪个', '哪里', '哪种', '哪类', '哪天',
   '为什么', '多少', '一下', '一个', '一些', '今天', '现在', '目前', '当前', '请问',
-  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'have', 'not', 'you',
-  'what', 'when', 'where', 'which', 'how', 'why', 'does', 'did', 'can', 'will', 'about',
+  // 标准英文虚词（避免纯英文长对话/论文检索被高频介词、代词、助动词占满 FTS 槽位）
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'were', 'been', 'being',
+  'have', 'has', 'had', 'not', 'you', 'your', 'yours', 'she', 'her', 'hers', 'him', 'his',
+  'they', 'them', 'their', 'theirs', 'our', 'ours', 'its', 'who', 'whom', 'whose', 'what',
+  'when', 'where', 'which', 'how', 'why', 'does', 'did', 'done', 'can', 'could', 'will',
+  'would', 'should', 'may', 'might', 'must', 'shall', 'about', 'into', 'onto', 'over',
+  'under', 'between', 'through', 'during', 'before', 'after', 'above', 'below', 'out', 'off',
+  'then', 'than', 'too', 'very', 'just', 'also', 'more', 'most', 'some', 'any', 'all', 'each',
+  'both', 'few', 'many', 'much', 'such', 'only', 'own', 'same', 'there', 'here', 'these',
+  'those', 'while', 'because', 'until', 'since', 'although', 'though', 'however', 'around',
+  'like', 'get', 'got', 'make', 'made', 'take', 'took', 'give', 'gave', 'tell', 'told',
+  'ask', 'asked', 'say', 'said', 'know', 'knew', 'think', 'thought', 'want', 'wanted',
+  'need', 'needed', 'use', 'used', 'using', 'really', 'actually', 'probably', 'something',
+  'anything', 'everything', 'someone', 'anyone', 'people', 'thing', 'things', 'time', 'times',
+  'way', 'day', 'days', 'one', 'two', 'but', 'still', 'back', 'even', 'well', 'now', 'new',
 ]);
 
 const NEGATION_BIGRAMS = new Set([
