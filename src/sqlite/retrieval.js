@@ -1135,9 +1135,18 @@ export function createRetrievalModule(ctx) {
         return (`- [私聊画像] ${desc}`);
       }
     } else if (prof.summary || prof.relation || hasMeaningfulAffection || tags.length || jokes.length || aliases.length) {
+      // #239 群聊代码层硬隔离私人好友备注/dm_nickname（0 字节入模，防止群聊喊出私下备注）
+      const dmNickLower = String(prof.dm_nickname || '').trim().toLowerCase();
+      const publicAliases = dmNickLower
+        ? aliases.filter((a) => String(a || '').trim().toLowerCase() !== dmNickLower)
+        : aliases;
+      const publicNick = String(prof.nickname || '').trim();
+      const safeNick = (publicNick && (!dmNickLower || publicNick.toLowerCase() !== dmNickLower))
+        ? publicNick
+        : uid;
       const desc = [
-        prof.nickname || uid,
-        aliases.length ? `称呼:${aliases.slice(0, 4).join('/')}` : '',
+        safeNick,
+        publicAliases.length ? `称呼:${publicAliases.slice(0, 4).join('/')}` : '',
         prof.relation ? `关系:${prof.relation}` : '',
         affLine,
         tags.length ? `兴趣:${tags.slice(0, 3).join('/')}` : '',
