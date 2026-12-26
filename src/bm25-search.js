@@ -47,6 +47,9 @@ const NEGATION_BIGRAMS = new Set([
 
 export const NEGATION_CUE_RE = /(?:不要|不能|不可|不得|不许|不应|不准|不允许|绝不|严禁|禁止|禁用|切勿|避免|拒绝|never|do\s+not|don't|must\s+not|mustn't|cannot|can't|forbid|prohibit|disallow|\bban(?:ned)?\b)/i;
 
+const VAGUE_TROUBLESHOOT_RE = /(?:怎么办|怎么处理|怎么解决|如何处理|如何解决|怎么回事|咋办)[？?。!！\s]*$/;
+const VAGUE_TROUBLESHOOT_STRIP_RE = /(?:怎么办|怎么处理|怎么解决|如何处理|如何解决|怎么回事|咋办|请问|怎么|如何|处理|解决|排查|的话|之后|以后|的时候|[的了后就都也很在被把给让个吗呢啊呀吧嘛哦嗯\s\p{P}\p{S}])/gu;
+
 export function hasNegationCue(text) {
   return NEGATION_CUE_RE.test(String(text ?? ''));
 }
@@ -465,6 +468,14 @@ export function rankByBm25(items, queryText, opts = {}) {
   }
 
   const norm = Math.max(1, Math.sqrt(uniqueQ.length));
+  const isStrictVagueTroubleshoot = cragMode === 'strict'
+    && minEvidenceC > 0
+    && nDocs >= 5
+    && queryAnchors.length === 0
+    && VAGUE_TROUBLESHOOT_RE.test(queryText);
+  const vagueCoreChars = isStrictVagueTroubleshoot
+    ? [...new Set((queryText.replace(VAGUE_TROUBLESHOOT_STRIP_RE, '').match(/[\u3400-\u9fff]/g) || []))]
+    : [];
   const scored = [];
   for (let i = 0; i < nDocs; i += 1) {
     const dd = docDetails[i];
@@ -524,7 +535,20 @@ export function rankByBm25(items, queryText, opts = {}) {
 
     // 否定约束极性对齐：当查询显式询问否定/禁止约束时，优先同极性否定事实、压低同实体肯定陈述
     if (queryHasNegation) {
-      rawScore *= dd.hasNegation ? 1.38 : 0.68;
+      rawScore *= dd.hasNegation ? 1.55 : 0.50;
+    }
+
+    // 泛化排障问句高覆盖防误报（严格模式）：
+    // 如「日志报错了怎么处理？」「配置修改后界面加载慢怎么办？」无具体实体/错误码锚点时，
+    // 若候选文档仅擦边部分通用词（如只含「日志」不含「报错」、或只含「配置/修改」不含「界面/慢」），直接拒答。
+    if (isStrictVagueTroubleshoot && vagueCoreChars.length >= 3) {
+      let coreHitChars = 0;
+      for (const ch of vagueCoreChars) {
+        if (dd.lowText.includes(ch)) coreHitChars += 1;
+      }
+      if ((coreHitChars / vagueCoreChars.length) < 0.75) {
+        continue;
+      }
     }
 
     // 多锚点查询精准过滤：若查询含明确符号/英文锚点（如 PostgreSQL / v2.6.1），但本条文档一个锚点也没碰中：
@@ -1218,6 +1242,7 @@ export function fuseRrfAndMmr(rankLists = [], opts = {}) {
   const getId = typeof opts.getId === 'function' ? opts.getId : (x, idx) => x?.id ?? idx;
   const getText = typeof opts.getText === 'function' ? opts.getText : (x) => String(x?.content ?? x?.text ?? '');
   const getDecay = typeof opts.getDecay === 'function' ? opts.getDecay : () => 1;
+  const getScoreMultiplier = typeof opts.getScoreMultiplier === 'function' ? opts.getScoreMultiplier : null;
   const getDocumentKey = typeof opts.getDocumentKey === 'function' ? opts.getDocumentKey : null;
   const skipMmrSim = mmrLambda >= 0.999;
 
@@ -1245,7 +1270,9 @@ export function fuseRrfAndMmr(rankLists = [], opts = {}) {
   let maxScore = 0;
   for (const rec of entryMap.values()) {
     if (rec.decay <= 0) continue;
-    const score = rec.rrfScore * rec.decay;
+    const mult = getScoreMultiplier ? Number(getScoreMultiplier(rec.item)) : 1;
+    const effMult = Number.isFinite(mult) && mult > 0 ? mult : 1;
+    const score = rec.rrfScore * rec.decay * effMult;
     if (score > maxScore) maxScore = score;
     const docKey = getDocumentKey ? getDocumentKey(rec.item) : null;
     const tokens = skipMmrSim

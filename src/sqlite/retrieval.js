@@ -11,6 +11,7 @@ import {
   isShortTermStateFact,
   passesMemoryQueryGate,
   rankByBm25,
+  stemEnglishWord,
   tokenizeDetailed,
   tokenizeMultilingual,
 } from '../bm25-search.js';
@@ -75,7 +76,7 @@ export function createRetrievalModule(ctx) {
 
   const CHANGE_HISTORY_QUERY_RE = /(?:变更|演变|历次|几次变化|完整历史|变动过程|历史变化|所有变更|全部变更|经历过哪些变化|如何演变)/;
   const LATEST_STATE_QUERY_RE = /(?:目前|现在|当前|最新|最终|现值|现行|如今|眼下)(?:的|是|为|状态|配置|值|处于)?/;
-  const QUERY_SEQ_CUTOFF_RE = /(?:(?:截至|截止|到|在)第\s*(\d+)\s*(?:次提交|次|轮|步)|第\s*(\d+)\s*(?:次提交|次|轮|步)(?:时|之前|为止|结束时))/;
+  const QUERY_SEQ_CUTOFF_RE = /(?:(?:截至|截止|到|在)第\s*(\d+)\s*(?:次提交|次更新|次修改|次|章|轮|步|版|回)|第\s*(\d+)\s*(?:次提交|次更新|次修改|次|章|轮|步|版|回)(?:时|之前|为止|结束时|这个时间点))/;
   const ORDER_RECONSTRUCT_QUERY_RE = /(?:\boriginal\s+reading\s+order\b|\breading\s+order\b|\bordered\s+sequence\b|\breconstruct\b.{0,48}\border\b|\bsection\s+order\b|按原文顺序|按章节顺序|按阅读顺序|按时间顺序|时间线顺序)/i;
   const BRIDGE_ALIAS_RE = /(?:对应(?:后端组件|组件|模块|服务|系统|实体|算法|参数)?|实为|又称|别名(?:为|是)?|代号(?:为|是)?|本名(?:叫|是)?|原名|简称|叫做?|名为|指向|映射(?:到|为)|即)\s*[「『“"'`]?([A-Za-z][A-Za-z0-9_.\-]{2,32}|[\u4e00-\u9fff]{2,8})[」』”"'`]?/g;
   const BRIDGE_QUOTED_RE = /[「『“]([\u4e00-\u9fffA-Za-z0-9_.\-]{2,24})[」』”]/g;
@@ -112,8 +113,10 @@ export function createRetrievalModule(ctx) {
   function extractDocOrderKey(row) {
     if (!row) return null;
     const rawContent = String(row.content || '');
-    // 跳过可选的一行来源信封前缀如 [Paper: ...] 再读章节头
-    const body = rawContent.replace(/^\[[^\]\n]{1,80}\]\s*\n+/, '');
+    // 跳过可选的一行来源信封前缀如 [Paper: ...] 并解包 [Section: ...] 标题行
+    const body = rawContent
+      .replace(/^\[[^\]\n]{1,120}\]\s*\n+/, '')
+      .replace(/^\[Section:\s*([^\]\n]+)\]/i, '$1');
     const head = body.slice(0, 260);
     // 1. 显式编号章节：Section 2.3 / §3.1 / Chapter 4 / 第 3 章 / 2.1 Something
     let m = /(?:^|\n)\s*(?:#+\s*)?(?:section|sec\.?|chapter|part|§)\s*(\d{1,2})(?:\.(\d{1,2}))?(?:\.(\d{1,2}))?/i.exec(head);
@@ -172,7 +175,7 @@ export function createRetrievalModule(ctx) {
     m = /(?:#|^seq:)(\d+)$/i.exec(fk);
     if (m) return Number(m[1]);
     const c = String(row.content || '');
-    m = /\[(?:提交\s*#|seq=)(\d+)\]/i.exec(c) || /^第\s*(\d+)\s*次提交/.exec(c);
+    m = /\[(?:提交\s*#|seq=)(\d+)\]/i.exec(c) || /^第\s*(\d+)\s*(?:次提交|章|轮|版|回)/.exec(c);
     return m ? Number(m[1]) : null;
   }
 
@@ -374,6 +377,8 @@ export function createRetrievalModule(ctx) {
     cragMode = 'strict',
     preserveDocOrder = 'auto',
     _cragMeta = null,
+    _skipMmr = false,
+    _bm25ScoreMap = null,
   } = {}) {
     if (ctx.closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
@@ -424,9 +429,15 @@ export function createRetrievalModule(ctx) {
       return rankedRows({ pinned: true, take: lim });
     }
 
+    // 显式时点/序次截断解析（提前解析，供 FTS5 候选配额与历史序次截断复用）
+    const { cutoffSeq, isChangeHistory, isLatestState } = q
+      ? parseQuerySeqCutoff(q)
+      : { cutoffSeq: null, isChangeHistory: false, isLatestState: false };
+    const queryHasNeg = q ? hasNegationCue(q) : false;
+
     const pool = new Map();
     if (q) {
-      // 词元优先级重排：精确符号/专有锚点 > 真实多字词 > 滑动二元组，杜绝废 bigram 挤掉尾部核心关键词
+      // 词元优先级重排：精确符号/专有锚点 > 真实多字词（含英文词干）> 滑动二元组，杜绝废 bigram 挤掉尾部核心关键词
       const qDetail = tokenizeDetailed(q);
       const priorityOrdered = [];
       const seenTok = new Set();
@@ -436,11 +447,21 @@ export function createRetrievalModule(ctx) {
         priorityOrdered.push(t);
       };
       for (const t of qDetail.symbolTokens) pushTok(t);
-      for (const t of qDetail.anchorTokens) pushTok(t);
-      for (const t of [...qDetail.wordTokens].sort((a, b) => b.length - a.length)) pushTok(t);
+      for (const t of qDetail.anchorTokens) {
+        pushTok(t);
+        const st = stemEnglishWord(t);
+        if (st) pushTok(st);
+      }
+      for (const t of [...qDetail.wordTokens].sort((a, b) => b.length - a.length)) {
+        pushTok(t);
+        const st = stemEnglishWord(t);
+        if (st) pushTok(st);
+      }
       for (const t of qDetail.bigramTokens) pushTok(t);
 
-      const tokens = priorityOrdered.slice(0, 14);
+      const tokens = priorityOrdered.slice(0, 18);
+      const segOrLimit = isChangeHistory ? 180 : 140;
+      const ftsOrLimit = isChangeHistory ? 150 : 120;
       if (tokens.length > 0) {
         const quotedTokens = tokens.map((t) => `"${t.replace(/"/g, '')}"`);
         const orExpr = quotedTokens.join(' OR ');
@@ -454,8 +475,8 @@ export function createRetrievalModule(ctx) {
               JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
               WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
                 AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
-              ORDER BY f.importance DESC, f.updated_at DESC
-              LIMIT 60
+              ORDER BY bm25(memory_facts_seg_fts) ASC
+              LIMIT 80
             `).all(andExpr, ...scopes, ...crossOwnerArgs);
             for (const r of segAndRows) pool.set(r.id, r);
           } catch {}
@@ -466,9 +487,9 @@ export function createRetrievalModule(ctx) {
             JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
             WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
-            ORDER BY f.importance DESC, f.updated_at DESC
-            LIMIT 80
-          `).all(orExpr, ...scopes, ...crossOwnerArgs);
+            ORDER BY bm25(memory_facts_seg_fts) ASC
+            LIMIT ?
+          `).all(orExpr, ...scopes, ...crossOwnerArgs, segOrLimit);
           for (const r of segOrRows) {
             if (!pool.has(r.id)) pool.set(r.id, r);
           }
@@ -479,8 +500,9 @@ export function createRetrievalModule(ctx) {
             JOIN memory_facts_fts fts ON f.id = fts.rowid
             WHERE memory_facts_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
-            LIMIT 60
-          `).all(orExpr, ...scopes, ...crossOwnerArgs);
+            ORDER BY bm25(memory_facts_fts) ASC
+            LIMIT ?
+          `).all(orExpr, ...scopes, ...crossOwnerArgs, ftsOrLimit);
           for (const r of ftsRows) {
             if (!pool.has(r.id)) pool.set(r.id, r);
           }
@@ -517,11 +539,7 @@ export function createRetrievalModule(ctx) {
       if (!pool.has(r.id)) pool.set(r.id, r);
     }
 
-    // 显式时点/序次截断解析（如「截至第 N 次提交」「在第 N 次提交」）：
-    // 拉取精确目标 seq 行入池，并在非变更链查询下剔除晚于 cutoffSeq 的未来状态，杜绝未来状态污染历史时点查询。
-    const { cutoffSeq, isChangeHistory, isLatestState } = q
-      ? parseQuerySeqCutoff(q)
-      : { cutoffSeq: null, isChangeHistory: false, isLatestState: false };
+    // 显式时点/序次截断：拉取精确目标 seq 行入池，并在非变更链查询下剔除晚于 cutoffSeq 的未来状态
     if (cutoffSeq != null) {
       try {
         const seqKeyPat = `%#${cutoffSeq}`;
@@ -586,6 +604,9 @@ export function createRetrievalModule(ctx) {
       cragMode,
     });
     const bm25Hits = bm25Ranked.map((x) => x.item);
+    if (_bm25ScoreMap instanceof Map) {
+      for (const x of bm25Ranked) _bm25ScoreMap.set(x.item.id, x.score);
+    }
 
     // 3. 轻量化 2-Hop 桥接跳查（从 Hop-1 Top-3 抽出别名/映射/CamelCase 实体做第二跳补充，耗时 <2ms）
     let twoHopHits = [];
@@ -620,9 +641,10 @@ export function createRetrievalModule(ctx) {
           `).all(...scopes, ...crossOwnerArgs, ...likeArgs);
           for (const r of hopLike) if (!hopPool.has(r.id)) hopPool.set(r.id, r);
         } catch {}
-        const hop1TopIds = new Set(bm25Hits.slice(0, 2).map((r) => r.id));
+        // 2-Hop 桥接只补充 Hop-1 未命中的关联记忆，绝不重复计分 Hop-1 既有候选以免将低分干扰顶翻 Hop-1 Top1
+        const hop1Ids = new Set(bm25Hits.map((r) => r.id));
         const hopAlive = [...hopPool.values()].filter((r) => {
-          if (hop1TopIds.has(r.id)) return false;
+          if (hop1Ids.has(r.id)) return false;
           if (factDecay(r) <= 0) return false;
           if (cutoffSeq != null && !isChangeHistory) {
             const rSeq = extractRowSeq(r);
@@ -662,15 +684,19 @@ export function createRetrievalModule(ctx) {
       );
       // 重要度/新鲜度仅作温和并列破平（weight=0.12），避免低相关新记忆仅凭时间戳反超 BM25 精确符号 Top1
       rrfChannels.push({ items: hitImportanceOrder, weight: 0.12 });
-      // 现值/截止时点查询且候选带显式序次时，追加温和序次优先通道，避免旧版状态把最新有效状态挤出 Top-K
-      if (isLatestState || cutoffSeq != null) {
-        const seqOrdered = bm25Hits
-          .map((r) => ({ r, seq: extractRowSeq(r) }))
+      // 现值/截止时点查询且候选带显式序次时，仅在 BM25 高相关梯队（>= 0.72 * topScore）内追加最新序次优先通道，
+      // 既让同一实体+槽位的最新生效提交胜出，又杜绝同项目无关槽位的高序次提交浑水摸鱼。
+      if ((isLatestState || cutoffSeq != null) && bm25Ranked.length >= 2) {
+        const topBm25 = bm25Ranked[0].score || 0;
+        const relFloor = topBm25 * 0.72;
+        const seqOrdered = bm25Ranked
+          .filter((x) => x.score >= relFloor)
+          .map((x) => ({ r: x.item, seq: extractRowSeq(x.item) }))
           .filter((x) => x.seq != null)
           .sort((a, b) => b.seq - a.seq)
           .map((x) => x.r);
         if (seqOrdered.length >= 2) {
-          rrfChannels.push({ items: seqOrdered, weight: 0.48 });
+          rrfChannels.push({ items: seqOrdered, weight: 1.05 });
         }
       }
     }
@@ -685,11 +711,13 @@ export function createRetrievalModule(ctx) {
       rrfChannels,
       {
         limit: lim,
-        mmrLambda: isChangeHistory ? 0.96 : 0.72,
+        rrfK: 12,
+        mmrLambda: (_skipMmr || isChangeHistory) ? 0.999 : 0.72,
         getId: (r) => r.id,
         getText: (r) => r.content,
         getDocumentKey: getFactDocKey,
         getDecay: factDecay,
+        getScoreMultiplier: queryHasNeg ? ((r) => (hasNegationCue(r.content) ? 1.38 : 0.52)) : null,
       },
     );
     return maybeApplyDocOrder(fused, q, preserveDocOrder);
@@ -973,6 +1001,7 @@ export function createRetrievalModule(ctx) {
     let timer;
     let textHits;
     const cragMeta = {};
+    const bm25ScoreMap = new Map();
     try {
       let embedding;
       if (!queryVec) {
@@ -994,7 +1023,20 @@ export function createRetrievalModule(ctx) {
         await Promise.race([embedding, ioTurn]);
         if (ctx.closed) return [];
       }
-      textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop, cragMode, preserveDocOrder: false, _cragMeta: cragMeta });
+      textHits = recall({
+        scope,
+        query: q,
+        limit: poolSize,
+        includeDm,
+        includeNoInject,
+        ownerUid,
+        ownerInterop,
+        cragMode,
+        preserveDocOrder: false,
+        _cragMeta: cragMeta,
+        _skipMmr: true,
+        _bm25ScoreMap: bm25ScoreMap,
+      });
       if (embedding) queryVec = await embedding;
     } finally {
       if (timer) clearTimeout(timer);
@@ -1130,7 +1172,14 @@ export function createRetrievalModule(ctx) {
         rowFloor = (simValues.length >= 4 && topSim < 0.78)
           ? Math.max(absGate * 0.94, bgBaseline + contrastGate, topSim - 0.15)
           : Math.max(absGate * 0.94, topSim - 0.16);
-        vw = (topSim < 0.62 && contrast < 0.14) ? Math.min(baseVw, 0.22) : baseVw;
+        // 词法已有明确命中时，按向量峰值置信度自适应缩放向量权重，防止低置信度向量噪声把精准词法命中挤出 Top-K
+        if (hasLexicalHits) {
+          if (topSim >= 0.74 && contrast >= 0.14) vw = baseVw;
+          else if (topSim >= 0.64) vw = Math.min(baseVw, 0.22);
+          else vw = Math.min(baseVw, 0.14);
+        } else {
+          vw = baseVw;
+        }
       }
     }
 
@@ -1153,8 +1202,8 @@ export function createRetrievalModule(ctx) {
           return true;
         })
         .sort((a, b) => {
-          const sa = (vecScoreMap.get(a.id) || 0) * (queryHasNeg ? (hasNegationCue(a.content) ? 1.08 : 0.94) : 1);
-          const sb = (vecScoreMap.get(b.id) || 0) * (queryHasNeg ? (hasNegationCue(b.content) ? 1.08 : 0.94) : 1);
+          const sa = (vecScoreMap.get(a.id) || 0) * (queryHasNeg ? (hasNegationCue(a.content) ? 1.18 : 0.80) : 1);
+          const sb = (vecScoreMap.get(b.id) || 0) * (queryHasNeg ? (hasNegationCue(b.content) ? 1.18 : 0.80) : 1);
           return sb - sa;
         })
       : [];
@@ -1189,13 +1238,16 @@ export function createRetrievalModule(ctx) {
       rrfChannels.push({ items: pinnedList, weight: 0.5 });
     }
     if (isLatestState || cutoffSeq != null) {
+      const topBm25 = bm25ScoreMap.size > 0 ? Math.max(...bm25ScoreMap.values()) : 0;
+      const relFloor = topBm25 * 0.72;
       const seqCombined = [...new Map([...textHits, ...vecRanked].map((r) => [r.id, r])).values()]
+        .filter((r) => topBm25 <= 0 || (bm25ScoreMap.get(r.id) || 0) >= relFloor)
         .map((r) => ({ r, seq: extractRowSeq(r) }))
         .filter((x) => x.seq != null)
         .sort((a, b) => b.seq - a.seq)
         .map((x) => x.r);
       if (seqCombined.length >= 2) {
-        rrfChannels.push({ items: seqCombined, weight: 0.5 });
+        rrfChannels.push({ items: seqCombined, weight: 0.95 });
       }
     }
 
@@ -1203,11 +1255,13 @@ export function createRetrievalModule(ctx) {
       rrfChannels,
       {
         limit: typeof rerankFn === 'function' ? Math.min(20, Math.max(lim * 2, lim)) : lim,
+        rrfK: 12,
         mmrLambda: isChangeHistory ? 0.96 : 0.72,
         getId: (r) => r.id,
         getText: (r) => r.content,
         getDocumentKey: getFactDocKey,
         getDecay: factDecay,
+        getScoreMultiplier: queryHasNeg ? ((r) => (hasNegationCue(r.content) ? 1.38 : 0.52)) : null,
       },
     );
 

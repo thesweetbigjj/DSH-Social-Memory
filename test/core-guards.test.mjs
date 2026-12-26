@@ -750,3 +750,70 @@ test('T12: cragMode 分级切换、preserveDocOrder 章节原序还原与 rerank
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T13: FTS5 BM25 全历史召回不截断老记忆 + 泛化排障严格拒答 + 混合否定约束稳居 Top1', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'dsh-sm-t13-'));
+  const engine = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => '10000001' });
+  try {
+    const sc = 'group:9913';
+    const baseTs = Date.now() - 30 * 86400_000;
+    // 1. 写入 1 条早期关键记忆 + 110 条较新干扰记忆，验证 FTS5 按 bm25() 排序不会因 updated_at DESC LIMIT 80 截漏老记忆
+    engine.addFact({
+      scope: sc,
+      kind: 'document',
+      content: '早期历史记录：Alice visited Kyoto tea gardens and collected vintage ceramics in spring.',
+      importance: 3,
+      nowMs: baseTs,
+    });
+    for (let i = 1; i <= 110; i += 1) {
+      engine.addFact({
+        scope: sc,
+        kind: 'document',
+        content: `常规会话切片 #${i}：Alice discussed daily routine, coffee habits, and weather updates in Seattle.`,
+        importance: 3,
+        nowMs: baseTs + i * 60_000,
+      });
+    }
+    const oldHit = engine.recall({
+      scope: sc,
+      query: 'What did Alice collect in Kyoto gardens?',
+      limit: 5,
+      includeNoInject: true,
+    });
+    assert.ok(oldHit.length > 0 && oldHit[0].content.includes('vintage ceramics'), '老记忆应由 FTS5 bm25() 完整召回且稳居 Top1');
+
+    // 2. 无锚点泛化排障问句严格模式拒答（仅擦边部分通用词不放行；完整命中真实症状才放行）
+    const sc2 = 'group:9914';
+    const bgDocs = [
+      '日常开发巡检记录：构建流水线输出正常，日志级别保持 info。',
+      '常规配置备忘：修改本地配置文件后建议重启守护进程，确认插件已重新加载。',
+      '排查杂记：系统运行日志偶发网络抖动提示，通常重试一次后恢复正常。',
+      '性能观察笔记：界面首屏渲染耗时受静态资源体积影响，可评估缓存头设置。',
+      '安全红线条款：reasoning 推理帧严禁进入 echo_words 派生索引表，数据库约束会直接拒写。',
+      '常规说明：dialogue 对话帧进入 echo_words 派生索引表属于正常流程。',
+      '错误码说明：派生索引行数与游标不一致时会抛出状态告警并拒绝残缺结果。',
+    ];
+    for (let i = 0; i < bgDocs.length; i += 1) {
+      const r = engine.addFact({ scope: sc2, kind: 'fact', content: bgDocs[i], importance: 3, nowMs: baseTs + i * 86400_000 });
+      const vec = i === 4 ? [0.88, 0.47, 0, 0] : (i === 5 ? [0.90, 0.43, 0, 0] : (i === 6 ? [0.89, 0.45, 0, 0] : [0.3, 0.95, 0, 0]));
+      engine.upsertFactEmbedding({ factId: r.id, model: 'mock', vector: vec });
+    }
+    const vague1 = engine.recall({ scope: sc2, query: '日志报错了怎么处理？', limit: 5, includeNoInject: true });
+    const vague2 = engine.recall({ scope: sc2, query: '配置修改后界面加载慢怎么办？', limit: 5, includeNoInject: true });
+    assert.equal(vague1.length, 0, '无具体锚点且缺少核心症状词「报错」的泛化排障问句应拒答');
+    assert.equal(vague2.length, 0, '无具体锚点且缺少核心症状词「界面/慢」的泛化排障问句应拒答');
+
+    // 3. 混合检索否定约束极性对齐：即使肯定干扰与无关旧文向量略高且更晚，真正否定约束仍稳居 Top1
+    const negHyb = await engine.recallAsync({
+      scope: sc2,
+      query: '哪类帧严禁进入 echo_words 派生索引表？',
+      limit: 5,
+      includeNoInject: true,
+      embedFn: async () => [0.90, 0.43, 0, 0],
+    });
+    assert.ok(negHyb.length > 0 && negHyb[0].content.includes('严禁进入 echo_words'), `否定约束混合召回应稳居 Top1，实际=${negHyb[0]?.content}`);
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
