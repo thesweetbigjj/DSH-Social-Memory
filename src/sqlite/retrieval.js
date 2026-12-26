@@ -73,18 +73,94 @@ export function createRetrievalModule(ctx) {
     return key;
   }
 
-  const CHANGE_HISTORY_QUERY_RE = /(?:变更|演变|历次|几次变化|完整历史|变动过程|历史变化|所有变更|全部变更)/;
-  const QUERY_SEQ_CUTOFF_RE = /(?:截至|截止|到|在)第\s*(\d+)\s*(?:次提交|次|轮|步)/;
+  const CHANGE_HISTORY_QUERY_RE = /(?:变更|演变|历次|几次变化|完整历史|变动过程|历史变化|所有变更|全部变更|经历过哪些变化|如何演变)/;
+  const LATEST_STATE_QUERY_RE = /(?:目前|现在|当前|最新|最终|现值|现行|如今|眼下)(?:的|是|为|状态|配置|值|处于)?/;
+  const QUERY_SEQ_CUTOFF_RE = /(?:(?:截至|截止|到|在)第\s*(\d+)\s*(?:次提交|次|轮|步)|第\s*(\d+)\s*(?:次提交|次|轮|步)(?:时|之前|为止|结束时))/;
+  const ORDER_RECONSTRUCT_QUERY_RE = /(?:\boriginal\s+reading\s+order\b|\breading\s+order\b|\bordered\s+sequence\b|\breconstruct\b.{0,48}\border\b|\bsection\s+order\b|按原文顺序|按章节顺序|按阅读顺序|按时间顺序|时间线顺序)/i;
   const BRIDGE_ALIAS_RE = /(?:对应(?:后端组件|组件|模块|服务|系统|实体|算法|参数)?|实为|又称|别名(?:为|是)?|代号(?:为|是)?|本名(?:叫|是)?|原名|简称|叫做?|名为|指向|映射(?:到|为)|即)\s*[「『“"'`]?([A-Za-z][A-Za-z0-9_.\-]{2,32}|[\u4e00-\u9fff]{2,8})[」』”"'`]?/g;
   const BRIDGE_QUOTED_RE = /[「『“]([\u4e00-\u9fffA-Za-z0-9_.\-]{2,24})[」』”]/g;
   const BRIDGE_IDENT_RE = /\b([A-Z][a-z]+[A-Z][A-Za-z0-9_]*|[a-z][a-z0-9]*_[a-z0-9_]+)\b/g;
 
   function parseQuerySeqCutoff(q) {
-    const m = QUERY_SEQ_CUTOFF_RE.exec(String(q || ''));
-    if (!m) return { cutoffSeq: null, isChangeHistory: false };
-    const n = Number(m[1]);
-    if (!Number.isFinite(n) || n <= 0) return { cutoffSeq: null, isChangeHistory: false };
-    return { cutoffSeq: n, isChangeHistory: CHANGE_HISTORY_QUERY_RE.test(String(q || '')) };
+    const raw = String(q || '');
+    const isChangeHistory = CHANGE_HISTORY_QUERY_RE.test(raw);
+    const m = QUERY_SEQ_CUTOFF_RE.exec(raw);
+    const n = m ? Number(m[1] || m[2]) : NaN;
+    const cutoffSeq = Number.isFinite(n) && n > 0 ? n : null;
+    const isLatestState = !isChangeHistory && cutoffSeq == null && LATEST_STATE_QUERY_RE.test(raw);
+    return { cutoffSeq, isChangeHistory, isLatestState };
+  }
+
+  /**
+   * 通用长文档自然阅读顺序键提取（零题库硬编码）：
+   * 仅基于通用章节号（Section 2.1 / §3 / 第2章 / 3.2 Method）、通用学术/文档结构序（Abstract→Intro→Method→Experiments→Conclusion→Appendix）
+   * 以及显式序次（seq:N / #N）计算可比较的自然阅读顺序键。无法判断顺序时返回 null。
+   */
+  const GENERIC_SECTION_STAGE_RULES = [
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:abstract|摘要)\b/i, 0.1],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:1\.?\s*)?(?:introduction|引言|概述|背景)\b/i, 1.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:2\.?\s*)?(?:related\s+work|background|preliminar|相关工作)\b/i, 2.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:3\.?\s*)?(?:method|methodology|approach|framework|architecture|design|system|model|方法|架构|设计)\b/i, 3.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:4\.?\s*)?(?:experiment|evaluation|setup|benchmark|results?|empirical|实验|评测|结果)\b/i, 4.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:5\.?\s*)?(?:ablation|analysis|discussion|case\s+stud|讨论|分析|消融)\b/i, 5.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:6\.?\s*)?(?:limitations?|broader\s+impact|ethics|局限)\b/i, 6.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:7\.?\s*)?(?:conclusion|concluding|summary|future\s+work|结论|总结)\b/i, 7.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:references|bibliography|参考文献)\b/i, 8.0],
+    [/^\s*(?:\[[^\]]+\]\s*)?(?:#+\s*)?(?:appendix|supplementary|附录)\b/i, 9.0],
+  ];
+
+  function extractDocOrderKey(row) {
+    if (!row) return null;
+    const rawContent = String(row.content || '');
+    // 跳过可选的一行来源信封前缀如 [Paper: ...] 再读章节头
+    const body = rawContent.replace(/^\[[^\]\n]{1,80}\]\s*\n+/, '');
+    const head = body.slice(0, 260);
+    // 1. 显式编号章节：Section 2.3 / §3.1 / Chapter 4 / 第 3 章 / 2.1 Something
+    let m = /(?:^|\n)\s*(?:#+\s*)?(?:section|sec\.?|chapter|part|§)\s*(\d{1,2})(?:\.(\d{1,2}))?(?:\.(\d{1,2}))?/i.exec(head);
+    if (m) {
+      return Number(m[1]) * 10000 + (Number(m[2]) || 0) * 100 + (Number(m[3]) || 0);
+    }
+    m = /(?:^|\n)\s*(?:#+\s*)?第\s*(\d{1,2})\s*[章节部分节](?:\s*[.．第]?\s*(\d{1,2}))?/.exec(head);
+    if (m) {
+      return Number(m[1]) * 10000 + (Number(m[2]) || 0) * 100;
+    }
+    m = /(?:^|\n)\s*(?:#+\s*)?(\d{1,2})(?:\.(\d{1,2}))?(?:\.(\d{1,2}))?\.?\s+[A-Z\u4e00-\u9fff][^\n]{2,60}/.exec(head);
+    if (m && Number(m[1]) >= 1 && Number(m[1]) <= 20) {
+      return Number(m[1]) * 10000 + (Number(m[2]) || 0) * 100 + (Number(m[3]) || 0);
+    }
+    // 2. 通用文档经典章节名顺序（Abstract -> Introduction -> ... -> Conclusion -> Appendix）
+    const firstLines = head.split(/\r?\n/).slice(0, 3);
+    for (const ln of firstLines) {
+      for (const [re, ord] of GENERIC_SECTION_STAGE_RULES) {
+        if (re.test(ln)) return Math.round(ord * 10000);
+      }
+    }
+    // 3. 显式附录编号 Appendix A / B / C
+    m = /(?:^|\n)\s*(?:#+\s*)?(?:appendix)\s+([A-Z])(?:\.(\d{1,2}))?/i.exec(head);
+    if (m) {
+      return 90000 + (m[1].toUpperCase().charCodeAt(0) - 64) * 100 + (Number(m[2]) || 0);
+    }
+    // 4. 显式 seq 序次兜底
+    const rowSeq = extractRowSeq(row);
+    if (rowSeq != null) return rowSeq;
+    return null;
+  }
+
+  function maybeApplyDocOrder(rows, q, preserveDocOrder) {
+    if (!Array.isArray(rows) || rows.length < 2) return rows;
+    const enabled = preserveDocOrder === true
+      || (preserveDocOrder === 'auto' && ORDER_RECONSTRUCT_QUERY_RE.test(String(q || '')));
+    if (!enabled) return rows;
+    const keyed = rows.map((row, idx) => ({ row, idx, orderKey: extractDocOrderKey(row) }));
+    const withKeyCount = keyed.filter((x) => x.orderKey != null).length;
+    if (withKeyCount < 2) return rows;
+    keyed.sort((a, b) => {
+      if (a.orderKey != null && b.orderKey != null && a.orderKey !== b.orderKey) {
+        return a.orderKey - b.orderKey;
+      }
+      return a.idx - b.idx;
+    });
+    return keyed.map((x) => x.row);
   }
 
   function extractRowSeq(row) {
@@ -295,6 +371,8 @@ export function createRetrievalModule(ctx) {
     minEvidenceC = undefined,
     nowMs = Date.now(),
     enableTwoHop = true,
+    cragMode = 'strict',
+    preserveDocOrder = 'auto',
     _cragMeta = null,
   } = {}) {
     if (ctx.closed) return [];
@@ -408,23 +486,28 @@ export function createRetrievalModule(ctx) {
           }
         } catch {}
 
-        const likeTokens = tokens.slice(0, 10).map((t) => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
-        const likeOrSql = likeTokens.map(() => "(content LIKE ? ESCAPE '\\' OR fact_key LIKE ? ESCAPE '\\')").join(' OR ');
-        const likePairArgs = [];
-        for (const lt of likeTokens) likePairArgs.push(lt, lt);
-        try {
-          const likeRows = db.prepare(`
-            SELECT * FROM memory_facts
-            WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
-              AND (scope IN (${placeholders})${crossScopeOwnerPlain})
-              AND (${likeOrSql})
-            ORDER BY importance DESC, updated_at DESC
-            LIMIT 80
-          `).all(...scopes, ...crossOwnerArgs, ...likePairArgs);
-          for (const r of likeRows) {
-            if (!pool.has(r.id)) pool.set(r.id, r);
-          }
-        } catch {}
+        // 仅当 FTS5 三路召回候选不足或查询含特殊符号锚点（如 v2.6.1/A_B/3002）时才走全表 LIKE 回退，
+        // 避免在 2000+ 长文档池上每次多扫 20 路 LIKE 拖慢 P95 延迟 4~8 倍。
+        const needLikeFallback = pool.size < Math.max(24, lim * 3) || qDetail.symbolTokens.size > 0;
+        if (needLikeFallback) {
+          const likeTokens = tokens.slice(0, 10).map((t) => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
+          const likeOrSql = likeTokens.map(() => "(content LIKE ? ESCAPE '\\' OR fact_key LIKE ? ESCAPE '\\')").join(' OR ');
+          const likePairArgs = [];
+          for (const lt of likeTokens) likePairArgs.push(lt, lt);
+          try {
+            const likeRows = db.prepare(`
+              SELECT * FROM memory_facts
+              WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
+                AND (scope IN (${placeholders})${crossScopeOwnerPlain})
+                AND (${likeOrSql})
+              ORDER BY importance DESC, updated_at DESC
+              LIMIT 80
+            `).all(...scopes, ...crossOwnerArgs, ...likePairArgs);
+            for (const r of likeRows) {
+              if (!pool.has(r.id)) pool.set(r.id, r);
+            }
+          } catch {}
+        }
       }
     }
 
@@ -436,7 +519,9 @@ export function createRetrievalModule(ctx) {
 
     // 显式时点/序次截断解析（如「截至第 N 次提交」「在第 N 次提交」）：
     // 拉取精确目标 seq 行入池，并在非变更链查询下剔除晚于 cutoffSeq 的未来状态，杜绝未来状态污染历史时点查询。
-    const { cutoffSeq, isChangeHistory } = q ? parseQuerySeqCutoff(q) : { cutoffSeq: null, isChangeHistory: false };
+    const { cutoffSeq, isChangeHistory, isLatestState } = q
+      ? parseQuerySeqCutoff(q)
+      : { cutoffSeq: null, isChangeHistory: false, isLatestState: false };
     if (cutoffSeq != null) {
       try {
         const seqKeyPat = `%#${cutoffSeq}`;
@@ -498,6 +583,7 @@ export function createRetrievalModule(ctx) {
       minScore: 0.05,
       minEvidenceC: effMinC,
       cragMeta,
+      cragMode,
     });
     const bm25Hits = bm25Ranked.map((x) => x.item);
 
@@ -576,6 +662,17 @@ export function createRetrievalModule(ctx) {
       );
       // 重要度/新鲜度仅作温和并列破平（weight=0.12），避免低相关新记忆仅凭时间戳反超 BM25 精确符号 Top1
       rrfChannels.push({ items: hitImportanceOrder, weight: 0.12 });
+      // 现值/截止时点查询且候选带显式序次时，追加温和序次优先通道，避免旧版状态把最新有效状态挤出 Top-K
+      if (isLatestState || cutoffSeq != null) {
+        const seqOrdered = bm25Hits
+          .map((r) => ({ r, seq: extractRowSeq(r) }))
+          .filter((x) => x.seq != null)
+          .sort((a, b) => b.seq - a.seq)
+          .map((x) => x.r);
+        if (seqOrdered.length >= 2) {
+          rrfChannels.push({ items: seqOrdered, weight: 0.48 });
+        }
+      }
     }
     if (twoHopHits.length > 0) {
       rrfChannels.push({ items: twoHopHits, weight: 0.85 });
@@ -584,15 +681,18 @@ export function createRetrievalModule(ctx) {
       rrfChannels.push({ items: pinnedCore, weight: 0.55 });
     }
 
-    return fuseRrfAndMmr(
+    const fused = fuseRrfAndMmr(
       rrfChannels,
       {
         limit: lim,
+        mmrLambda: isChangeHistory ? 0.96 : 0.72,
         getId: (r) => r.id,
         getText: (r) => r.content,
+        getDocumentKey: getFactDocKey,
         getDecay: factDecay,
       },
     );
+    return maybeApplyDocOrder(fused, q, preserveDocOrder);
   }
 
   /**
@@ -849,13 +949,16 @@ export function createRetrievalModule(ctx) {
     minVectorSim = undefined,
     minVectorContrast = undefined,
     maxVectorScan = 2000,
+    cragMode = 'strict',
+    preserveDocOrder = 'auto',
+    rerankFn = null,
   } = {}) {
     if (ctx.closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
     const q = String(query ?? '').trim();
     if (!q || typeof embedFn !== 'function' || (!includeNoInject && !passesMemoryQueryGate(q))) {
       if (timing) timing.skipped = true;
-      return recall({ scope, query, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop });
+      return recall({ scope, query, limit: lim, includeDm, includeNoInject, ownerUid, ownerInterop, cragMode, preserveDocOrder });
     }
 
     const poolSize = Math.max(12, lim * 3);
@@ -891,7 +994,7 @@ export function createRetrievalModule(ctx) {
         await Promise.race([embedding, ioTurn]);
         if (ctx.closed) return [];
       }
-      textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop, _cragMeta: cragMeta });
+      textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop, cragMode, preserveDocOrder: false, _cragMeta: cragMeta });
       if (embedding) queryVec = await embedding;
     } finally {
       if (timer) clearTimeout(timer);
@@ -1037,7 +1140,7 @@ export function createRetrievalModule(ctx) {
       nowMs,
       { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
     );
-    const { cutoffSeq, isChangeHistory } = parseQuerySeqCutoff(q);
+    const { cutoffSeq, isChangeHistory, isLatestState } = parseQuerySeqCutoff(q);
     const queryHasNeg = hasNegationCue(q);
     const vecRanked = vectorAdmitted
       ? [...candidateMap.values()]
@@ -1085,16 +1188,45 @@ export function createRetrievalModule(ctx) {
     if (pinnedList.length > 0) {
       rrfChannels.push({ items: pinnedList, weight: 0.5 });
     }
+    if (isLatestState || cutoffSeq != null) {
+      const seqCombined = [...new Map([...textHits, ...vecRanked].map((r) => [r.id, r])).values()]
+        .map((r) => ({ r, seq: extractRowSeq(r) }))
+        .filter((x) => x.seq != null)
+        .sort((a, b) => b.seq - a.seq)
+        .map((x) => x.r);
+      if (seqCombined.length >= 2) {
+        rrfChannels.push({ items: seqCombined, weight: 0.5 });
+      }
+    }
 
-    return fuseRrfAndMmr(
+    const fused = fuseRrfAndMmr(
       rrfChannels,
       {
-        limit: lim,
+        limit: typeof rerankFn === 'function' ? Math.min(20, Math.max(lim * 2, lim)) : lim,
+        mmrLambda: isChangeHistory ? 0.96 : 0.72,
         getId: (r) => r.id,
         getText: (r) => r.content,
+        getDocumentKey: getFactDocKey,
         getDecay: factDecay,
       },
     );
+
+    // 可选零负担终排/核验钩子（默认 null 不触发，允许按需外接本地 Reranker/NLI）
+    let finalRows = fused;
+    if (typeof rerankFn === 'function' && fused.length > 0) {
+      try {
+        const reranked = await rerankFn(q, fused);
+        if (Array.isArray(reranked)) {
+          finalRows = reranked.slice(0, lim);
+        }
+      } catch {
+        finalRows = fused.slice(0, lim);
+      }
+    } else {
+      finalRows = fused.slice(0, lim);
+    }
+
+    return maybeApplyDocOrder(finalRows, q, preserveDocOrder);
   }
 
   function renderProfileHint(prof, isPrivate, uid) {
@@ -1188,6 +1320,7 @@ export function createRetrievalModule(ctx) {
         includeNoInject: false,
         ownerUid: resolvedOwnerUid,
         ownerInterop,
+        cragMode: isPrivate ? 'strict' : 'soft',
         nowMs,
       });
     // 方案 B：群聊唤醒同步带入主人私聊记忆（显式标注 [私聊·自判是否提及]），不断片且由角色自己斟酌是否公开提及

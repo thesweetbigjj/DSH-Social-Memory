@@ -83,9 +83,10 @@ export function extractStrictProperAnchors(rawText) {
     if (STOPWORDS.has(low)) continue;
     const coveredBySym = [...out].some((sym) => sym !== low && sym.includes(low));
     if (coveredBySym) continue;
+    const isGenericMetaCamel = /^[a-z]+(?:Id|Ids|Name|Key|Path|List|Count|Index|Order|Type|Mode|Time|Date|Url|Text)$/.test(w);
     const hasUnderscore = w.includes('_') && /[A-Za-z]/.test(w);
     const hasAlphaNumMix = /[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 3;
-    const hasInternalUpper = w.length >= 4 && /[a-z]/.test(w) && /[A-Z]/.test(w.slice(1));
+    const hasInternalUpper = !isGenericMetaCamel && w.length >= 4 && /[a-z]/.test(w) && /[A-Z]/.test(w.slice(1));
     const isAllCapsAcronym = w.length >= 3 && /^[A-Z]{3,}$/.test(w) && !COMMON_ACRONYM_SKIP.has(w);
     if (hasUnderscore || hasAlphaNumMix || hasInternalUpper || isAllCapsAcronym) {
       out.add(low);
@@ -305,7 +306,9 @@ function bm25Document(text, key) {
   const { tokens, wordTokens, symbolTokens, anchorTokens } = tokenizeDetailed(text);
   const tf = new Map();
   for (const tok of tokens) tf.set(tok, (tf.get(tok) || 0) + 1);
-  const stats = { length: tokens.length, wordTokens, symbolTokens, anchorTokens, hasNegation: hasNegationCue(text), tf };
+  const tokenSet = new Set(tf.keys());
+  const lowText = typeof text === 'string' ? text.toLowerCase() : String(text ?? '').toLowerCase();
+  const stats = { length: tokens.length, wordTokens, symbolTokens, anchorTokens, hasNegation: hasNegationCue(text), tf, tokenSet, lowText };
   if (cacheable) documentStats.set(key, { ...stats, text });
   return stats;
 }
@@ -344,6 +347,7 @@ export function rankByBm25(items, queryText, opts = {}) {
   const queryWordList = [...qDetail.wordTokens];
   const strictAnchors = [...extractStrictProperAnchors(queryText)];
   const cragMeta = opts.cragMeta && typeof opts.cragMeta === 'object' ? opts.cragMeta : null;
+  const cragMode = opts.cragMode === 'off' || opts.cragMode === 'soft' ? opts.cragMode : 'strict';
 
   const nDocs = list.length;
   // 虚拟语料平滑底数：防止小记忆池（如刚开始只有 1~3 条记忆）把唯一命中的专有名词压成低 IDF
@@ -366,8 +370,8 @@ export function rankByBm25(items, queryText, opts = {}) {
     for (const qt of uniqueQ) {
       if (tfMap.has(qt)) df.set(qt, (df.get(qt) || 0) + 1);
     }
-    if (strictAnchors.length > 0) {
-      const lowDoc = rawDocText.toLowerCase();
+    if (strictAnchors.length > 0 && cragMode !== 'off') {
+      const lowDoc = dd.lowText;
       let docStrictHits = 0;
       for (const sa of strictAnchors) {
         if (tfMap.has(sa) || lowDoc.includes(sa)) {
@@ -381,11 +385,12 @@ export function rankByBm25(items, queryText, opts = {}) {
 
   // CRAG-lite 实体共现与错归拒答门控（零 LLM）：
   // 当查询明确锚定一个多文档主体实体（df >= 3 且非全库通词 df < nDocs）时：
-  // 1) 真实体 + 虚构专有锚点：存在全库 OOV（df=0）的强专有锚点 ⇒ 直接诚实拒答；
-  // 2) 跨实体张冠李戴（强专有锚点零共现）：查询中另一强专有锚点虽存在于库中，但在全库从未与该主体共现于同一文档 ⇒ 直接诚实拒答；
+  // 1) 真实体 + 虚构专有锚点：存在全库 OOV（df=0）的强专有锚点 ⇒ strict 拒答 / soft 降权告警；
+  // 2) 跨实体张冠李戴（强专有锚点零共现）：查询中另一强专有锚点虽存在于库中，但在全库从未与该主体共现于同一文档；
   // 3) 跨实体张冠李戴（稀缺术语全集零共现）：查询中存在 >=2 个高特异稀缺实词（len>=6，1<=df<=25%），
-  //    全部只出现在其他实体文档中、从未与该主体共现过一次 ⇒ 直接诚实拒答。
-  if (minEvidenceC > 0 && nDocs >= 5 && strictAnchors.length >= 1) {
+  //    全部只出现在其他实体文档中、从未与该主体共现过一次。
+  let cragSoftPenalty = 1;
+  if (cragMode !== 'off' && minEvidenceC > 0 && nDocs >= 5 && strictAnchors.length >= 1) {
     const oovStrict = strictAnchors.filter((sa) => (strictDf.get(sa) || 0) === 0);
     const presentStrict = strictAnchors.filter((sa) => (strictDf.get(sa) || 0) > 0);
     const broadSubjects = presentStrict.filter((sa) => {
@@ -393,38 +398,39 @@ export function rankByBm25(items, queryText, opts = {}) {
       return c >= 3 && c < nDocs;
     });
 
-    if (strictAnchors.length >= 2 && oovStrict.length > 0 && broadSubjects.length > 0) {
+    const handleCragTrigger = (reason, extra = {}) => {
       if (cragMeta) {
-        cragMeta.abstained = true;
-        cragMeta.reason = 'strict_anchor_oov_contradiction';
-        cragMeta.oovStrict = oovStrict;
+        Object.assign(cragMeta, extra, { reason });
+        if (cragMode === 'strict') cragMeta.abstained = true;
+        else cragMeta.softWarning = true;
       }
-      return [];
+      if (cragMode === 'strict') return true;
+      cragSoftPenalty = 0.55;
+      return false;
+    };
+
+    if (strictAnchors.length >= 2 && oovStrict.length > 0 && broadSubjects.length > 0) {
+      if (handleCragTrigger('strict_anchor_oov_contradiction', { oovStrict })) return [];
     }
-    if (broadSubjects.length > 0 && presentStrict.length >= 2) {
+    if (cragSoftPenalty === 1 && broadSubjects.length > 0 && presentStrict.length >= 2) {
       for (const subj of broadSubjects) {
         const otherAnchors = presentStrict.filter((sa) => sa !== subj);
         const disjointAnchors = otherAnchors.filter((oa) => {
-          return !docDetails.some((dd, idx) => {
+          return !docDetails.some((dd) => {
             if ((dd._strictHitCount || 0) < 2) return false;
-            const lowDoc = getText(list[idx]).toLowerCase();
+            const lowDoc = dd.lowText;
             const hasSubj = dd.tf.has(subj) || lowDoc.includes(subj);
             if (!hasSubj) return false;
             return dd.tf.has(oa) || lowDoc.includes(oa);
           });
         });
         if (disjointAnchors.length > 0) {
-          if (cragMeta) {
-            cragMeta.abstained = true;
-            cragMeta.reason = 'cross_entity_zero_cooccurrence';
-            cragMeta.primarySubject = subj;
-            cragMeta.disjointAnchors = disjointAnchors;
-          }
-          return [];
+          if (handleCragTrigger('cross_entity_zero_cooccurrence', { primarySubject: subj, disjointAnchors })) return [];
+          break;
         }
       }
     }
-    if (broadSubjects.length > 0) {
+    if (cragSoftPenalty === 1 && broadSubjects.length > 0) {
       const rareCap = Math.max(4, Math.floor(nDocs * 0.25));
       const strictSet = new Set(strictAnchors);
       const rareWords = queryWordList.filter((w) => {
@@ -435,20 +441,14 @@ export function rankByBm25(items, queryText, opts = {}) {
       if (rareWords.length >= 2) {
         const primarySubj = [...broadSubjects].sort((a, b) => (strictDf.get(a) || 0) - (strictDf.get(b) || 0))[0];
         const disjointRare = rareWords.filter((rw) => {
-          return !docDetails.some((dd, idx) => {
+          return !docDetails.some((dd) => {
             if (!dd.tf.has(rw)) return false;
-            const lowDoc = getText(list[idx]).toLowerCase();
+            const lowDoc = dd.lowText;
             return dd.tf.has(primarySubj) || lowDoc.includes(primarySubj);
           });
         });
         if (disjointRare.length >= 2 && disjointRare.length === rareWords.length) {
-          if (cragMeta) {
-            cragMeta.abstained = true;
-            cragMeta.reason = 'cross_entity_rare_terms_zero_cooccurrence';
-            cragMeta.primarySubject = primarySubj;
-            cragMeta.disjointRare = disjointRare;
-          }
-          return [];
+          if (handleCragTrigger('cross_entity_rare_terms_zero_cooccurrence', { primarySubject: primarySubj, disjointRare })) return [];
         }
       }
     }
@@ -547,8 +547,8 @@ export function rankByBm25(items, queryText, opts = {}) {
       continue;
     }
 
-    const score = Math.round((rawScore / norm) * 10000) / 10000;
-    const evidenceC = computeEvidenceSaturation(evidenceRaw, evidenceK);
+    const score = Math.round(((rawScore / norm) * cragSoftPenalty) * 10000) / 10000;
+    const evidenceC = computeEvidenceSaturation(evidenceRaw * cragSoftPenalty, evidenceK);
     if (score >= minScore && evidenceC >= minEvidenceC) {
       scored.push({
         item: list[i],
@@ -1218,6 +1218,8 @@ export function fuseRrfAndMmr(rankLists = [], opts = {}) {
   const getId = typeof opts.getId === 'function' ? opts.getId : (x, idx) => x?.id ?? idx;
   const getText = typeof opts.getText === 'function' ? opts.getText : (x) => String(x?.content ?? x?.text ?? '');
   const getDecay = typeof opts.getDecay === 'function' ? opts.getDecay : () => 1;
+  const getDocumentKey = typeof opts.getDocumentKey === 'function' ? opts.getDocumentKey : null;
+  const skipMmrSim = mmrLambda >= 0.999;
 
   const entryMap = new Map();
   let orderCounter = 0;
@@ -1245,13 +1247,22 @@ export function fuseRrfAndMmr(rankLists = [], opts = {}) {
     if (rec.decay <= 0) continue;
     const score = rec.rrfScore * rec.decay;
     if (score > maxScore) maxScore = score;
+    const docKey = getDocumentKey ? getDocumentKey(rec.item) : null;
+    const tokens = skipMmrSim
+      ? null
+      : (docKey ? bm25Document(getText(rec.item), docKey).tokenSet : new Set(tokenizeMultilingual(getText(rec.item))));
     candidates.push({
       ...rec,
       score,
-      tokens: new Set(tokenizeMultilingual(getText(rec.item))),
+      tokens,
     });
   }
   if (!candidates.length) return [];
+
+  if (skipMmrSim) {
+    candidates.sort((a, b) => b.score - a.score);
+    return candidates.slice(0, limit).map((x) => x.item);
+  }
 
   const denom = maxScore > 0 ? maxScore : 1;
   for (const c of candidates) {

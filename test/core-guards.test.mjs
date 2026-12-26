@@ -684,3 +684,69 @@ test('T11: 长文档无损存储与 openVerbatim、英文词干、2-Hop 桥接�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T12: cragMode 分级切换、preserveDocOrder 章节原序还原与 rerankFn 回调钩子', async () => {
+  const dir = makeTempDir();
+  const engine = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => '10000001' });
+  try {
+    const sc = 'group:9912';
+    // 1. 乱序入库同一文档的 4 个章节
+    const chunks = [
+      'Section 4 Experiments: Benchmark evaluation of AuroraEngine on multi-hop retrieval.',
+      'Section 1 Introduction: Overview of AuroraEngine motivation and problem setup.',
+      'Section 3 Method: Core indexing architecture of AuroraEngine with sparse anchors.',
+      'Section 2 Related Work: Comparison of AuroraEngine with prior memory stores.',
+    ];
+    for (const c of chunks) {
+      const r = engine.addFact({ scope: sc, kind: 'document', content: c, importance: 3 });
+      engine.upsertFactEmbedding({ factId: r.id, model: 'mock', vector: [0.95, 0.05, 0, 0] });
+    }
+    const ordered = engine.recall({
+      scope: sc,
+      query: 'Reconstruct the original reading order of AuroraEngine sections',
+      limit: 4,
+      includeNoInject: true,
+    });
+    assert.equal(ordered.length, 4);
+    assert.ok(ordered[0].content.startsWith('Section 1'), `首片应为 Section 1，实际=${ordered[0].content.slice(0, 20)}`);
+    assert.ok(ordered[1].content.startsWith('Section 2'), `次片应为 Section 2，实际=${ordered[1].content.slice(0, 20)}`);
+    assert.ok(ordered[2].content.startsWith('Section 3'), `三片应为 Section 3，实际=${ordered[2].content.slice(0, 20)}`);
+    assert.ok(ordered[3].content.startsWith('Section 4'), `末片应为 Section 4，实际=${ordered[3].content.slice(0, 20)}`);
+
+    // 2. cragMode='soft' 在未同框英文专有词场景不硬返回空
+    engine.addFact({ scope: sc, kind: 'document', content: 'NebulaCore runs on port 8080.', importance: 3 });
+    const softHits = engine.recall({
+      scope: sc,
+      query: 'AuroraEngine and NebulaCore comparison',
+      limit: 4,
+      includeNoInject: true,
+      cragMode: 'soft',
+    });
+    assert.ok(softHits.length > 0, 'soft 模式在双未同框英文名场景不应硬返回空');
+
+    // 3. recallAsync 可选 rerankFn 钩子（支持重排与拒答）
+    const reranked = await engine.recallAsync({
+      scope: sc,
+      query: 'AuroraEngine architecture',
+      limit: 2,
+      includeNoInject: true,
+      embedFn: async () => [0.95, 0.05, 0, 0],
+      rerankFn: async (_q, cands) => cands.filter((c) => c.content.includes('Section 3')),
+    });
+    assert.equal(reranked.length, 1);
+    assert.ok(reranked[0].content.includes('Section 3'));
+
+    const rerankAbstain = await engine.recallAsync({
+      scope: sc,
+      query: 'AuroraEngine architecture',
+      limit: 2,
+      includeNoInject: true,
+      embedFn: async () => [0.95, 0.05, 0, 0],
+      rerankFn: async () => [],
+    });
+    assert.equal(rerankAbstain.length, 0);
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
