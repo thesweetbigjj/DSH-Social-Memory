@@ -98,13 +98,16 @@ export function createFactsEmbeddingsModule(ctx) {
     nowMs = Date.now(),
     source = '',
     autoSupersede = undefined,
+    allowLong = false,
   } = {}) {
     if (ctx.closed) return { ok: false, reason: 'ctx.closed' };
     const clean = String(content ?? '').trim();
     if (source === 'bot_self' || /^\[Bot提问(?:参考|上下文)-/i.test(clean) || (kind === 'llm_sleep' && BOT_SELF_SPECULATION_RE.test(clean))) {
       return { ok: false, reason: 'rejected_by_anti_feedback_firewall' };
     }
-    if (!passesMemoryQualityGate(clean)) {
+    const cleanKindPreview = String(kind || 'fact').trim().slice(0, 24);
+    const isLongDoc = Boolean(allowLong) || cleanKindPreview === 'document' || cleanKindPreview === 'session' || cleanKindPreview === 'note';
+    if (!passesMemoryQualityGate(clean, { maxLen: isLongDoc ? 4096 : 500 })) {
       return { ok: false, reason: 'rejected_by_quality_gate' };
     }
     const scRaw = String(scope || 'global').trim() || 'global';
@@ -150,7 +153,7 @@ export function createFactsEmbeddingsModule(ctx) {
       (r) => (r.visibility || 'public') === vis && String(r.owner_uid || '').trim() === cleanOwner,
     );
     for (const row of existing) {
-      if (row.content === clean || jaccardBigram(row.content, clean) >= 0.78) {
+      if (row.content === clean || (!isLongDoc && jaccardBigram(row.content, clean) >= 0.78)) {
         stmtBumpFact.run(imp, noInj, firstEraFlag, nowMs, row.id);
         return {
           ok: true,
@@ -209,14 +212,16 @@ export function createFactsEmbeddingsModule(ctx) {
     const remainingForConflict = supersededSet.size > 0
       ? existing.filter((r) => !supersededSet.has(r.id))
       : existing;
-    const conflictCount = maybeRecordConflict({
-      id: newId,
-      scope: sc,
-      owner_uid: cleanOwner,
-      fact_key: cleanKey,
-      visibility: vis,
-      content: clean,
-    }, remainingForConflict, nowMs);
+    const conflictCount = isLongDoc
+      ? 0
+      : maybeRecordConflict({
+          id: newId,
+          scope: sc,
+          owner_uid: cleanOwner,
+          fact_key: cleanKey,
+          visibility: vis,
+          content: clean,
+        }, remainingForConflict, nowMs);
     writeAudit('add', 'fact', sc, String(newId), `${vis === 'dm' ? '[私聊]' : ''}[${cleanCat}] ${clean.slice(0, 80)}`, nowMs);
     return {
       ok: true,

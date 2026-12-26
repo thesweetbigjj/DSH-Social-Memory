@@ -68,9 +68,10 @@ export function filterEventsWithAntiFeedbackFirewall(events = []) {
   };
 }
 
-export function passesMemoryQualityGate(text) {
+export function passesMemoryQualityGate(text, { maxLen = 500 } = {}) {
   const s = String(text ?? '').trim();
-  if (s.length < 4 || s.length > 500) return false;
+  const cap = Math.max(500, Math.min(8000, Number(maxLen) || 500));
+  if (s.length < 4 || s.length > cap) return false;
   if (TRIVIAL_NOISE_RE.test(s)) return false;
   if (SENSITIVE_RE.test(s)) return false;
   return true;

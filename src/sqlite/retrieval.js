@@ -52,7 +52,138 @@ export function createRetrievalModule(ctx) {
     SELECT f.* FROM json_each(?) ids JOIN memory_facts f ON f.id = ids.value
     ORDER BY ids.key
   `);
+  const readVerbatimEvents = db.prepare(`
+    SELECT e.* FROM json_each(?) ids JOIN raw_events e ON e.id = ids.value
+    ORDER BY ids.key
+  `);
   let vectorVersion;
+  const factDocKeys = new Map();
+  function getFactDocKey(row) {
+    const id = Number(row?.id);
+    if (!Number.isFinite(id) || id <= 0) return null;
+    let key = factDocKeys.get(id);
+    if (key) {
+      factDocKeys.delete(id);
+      factDocKeys.set(id, key);
+      return key;
+    }
+    key = { id };
+    factDocKeys.set(id, key);
+    if (factDocKeys.size > 4096) factDocKeys.delete(factDocKeys.keys().next().value);
+    return key;
+  }
+
+  const CHANGE_HISTORY_QUERY_RE = /(?:变更|演变|历次|几次变化|完整历史|变动过程|历史变化|所有变更|全部变更)/;
+  const QUERY_SEQ_CUTOFF_RE = /(?:截至|截止|到|在)第\s*(\d+)\s*(?:次提交|次|轮|步)/;
+  const BRIDGE_ALIAS_RE = /(?:对应(?:后端组件|组件|模块|服务|系统|实体|算法|参数)?|实为|又称|别名(?:为|是)?|代号(?:为|是)?|本名(?:叫|是)?|原名|简称|叫做?|名为|指向|映射(?:到|为)|即)\s*[「『“"'`]?([A-Za-z][A-Za-z0-9_.\-]{2,32}|[\u4e00-\u9fff]{2,8})[」』”"'`]?/g;
+  const BRIDGE_QUOTED_RE = /[「『“]([\u4e00-\u9fffA-Za-z0-9_.\-]{2,24})[」』”]/g;
+  const BRIDGE_IDENT_RE = /\b([A-Z][a-z]+[A-Z][A-Za-z0-9_]*|[a-z][a-z0-9]*_[a-z0-9_]+)\b/g;
+
+  function parseQuerySeqCutoff(q) {
+    const m = QUERY_SEQ_CUTOFF_RE.exec(String(q || ''));
+    if (!m) return { cutoffSeq: null, isChangeHistory: false };
+    const n = Number(m[1]);
+    if (!Number.isFinite(n) || n <= 0) return { cutoffSeq: null, isChangeHistory: false };
+    return { cutoffSeq: n, isChangeHistory: CHANGE_HISTORY_QUERY_RE.test(String(q || '')) };
+  }
+
+  function extractRowSeq(row) {
+    if (!row) return null;
+    const ed = String(row.event_date || '').trim();
+    let m = /^seq:(\d+)$/i.exec(ed);
+    if (m) return Number(m[1]);
+    const fk = String(row.fact_key || '').trim();
+    m = /(?:#|^seq:)(\d+)$/i.exec(fk);
+    if (m) return Number(m[1]);
+    const c = String(row.content || '');
+    m = /\[(?:提交\s*#|seq=)(\d+)\]/i.exec(c) || /^第\s*(\d+)\s*次提交/.exec(c);
+    return m ? Number(m[1]) : null;
+  }
+
+  function extractBridgeEntities(q, seedRows, scopes) {
+    const lowQ = String(q || '').toLowerCase();
+    const out = [];
+    const seen = new Set();
+    const addBridge = (raw) => {
+      const s = String(raw || '').trim();
+      if (!s || s.length < 2 || s.length > 32) return;
+      const low = s.toLowerCase();
+      if (seen.has(low) || lowQ.includes(low)) return;
+      if (/^(?:以上|以下|目前|现在|当前|说明|内容|结果|参数|配置|记录|情况|问题|方案|策略|系统|模块|组件|默认|其中|我们|他们|你们)$/.test(s)) return;
+      seen.add(low);
+      out.push(s);
+    };
+    for (const row of (seedRows || []).slice(0, 3)) {
+      const txt = String(row?.content || '');
+      if (!txt) continue;
+      for (const re of [BRIDGE_ALIAS_RE, BRIDGE_IDENT_RE, BRIDGE_QUOTED_RE]) {
+        re.lastIndex = 0;
+        let m;
+        while ((m = re.exec(txt)) !== null) {
+          addBridge(m[1]);
+          if (out.length >= 6) break;
+        }
+      }
+    }
+    // 同步查 memory_relations 图表（把社交关系表接入 2-hop 联想）
+    if (out.length < 4 && Array.isArray(scopes) && scopes.length > 0) {
+      try {
+        const ph = scopes.map(() => '?').join(', ');
+        const rels = db.prepare(`
+          SELECT target_name, relation, note FROM memory_relations
+          WHERE scope IN (${ph}) ORDER BY updated_at DESC LIMIT 20
+        `).all(...scopes);
+        for (const r of rels) {
+          const tn = String(r.target_name || '').trim();
+          const nt = String(r.note || '').trim();
+          if (tn && lowQ.includes(tn.toLowerCase()) && nt) {
+            const ntDetail = tokenizeDetailed(nt);
+            for (const w of ntDetail.wordTokens) {
+              if (w.length >= 2) { addBridge(w); break; }
+            }
+          } else if (nt && tn) {
+            const qWords = [...tokenizeDetailed(q).wordTokens].filter((w) => w.length >= 2);
+            if (qWords.some((w) => nt.toLowerCase().includes(w))) addBridge(tn);
+          }
+        }
+      } catch {}
+    }
+    return out.slice(0, 3);
+  }
+
+  /**
+   * 无损原话指针回读（openVerbatim）：
+   * 按精确 factIds / eventIds 返回零截断原始文本与溯源元数据（对应长文档与对话原话无损查证）。
+   */
+  function openVerbatim({ factIds = [], eventIds = [] } = {}) {
+    if (ctx.closed) return { ok: false, facts: [], events: [] };
+    const fIds = [...new Set((Array.isArray(factIds) ? factIds : [factIds]).map((x) => Number(x)).filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 50);
+    const eIds = [...new Set((Array.isArray(eventIds) ? eventIds : [eventIds]).map((x) => Number(x)).filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 50);
+    const facts = fIds.length ? readMatchedFacts.all(JSON.stringify(fIds)).map((r) => ({
+      ptr: `fact:${r.id}`,
+      id: r.id,
+      scope: r.scope,
+      kind: r.kind,
+      category: r.category,
+      factKey: r.fact_key || '',
+      eventDate: r.event_date || '',
+      importance: Number(r.importance) || 3,
+      createdAt: Number(r.created_at) || 0,
+      updatedAt: Number(r.updated_at) || 0,
+      content: r.content,
+    })) : [];
+    const events = eIds.length ? readVerbatimEvents.all(JSON.stringify(eIds)).map((e) => ({
+      ptr: `event:${e.id}`,
+      id: e.id,
+      scope: e.scope,
+      userId: e.user_id || '',
+      nickname: e.nickname || '',
+      isSelf: Boolean(e.is_self),
+      ts: Number(e.ts) || 0,
+      text: e.text,
+    })) : [];
+    return { ok: true, facts, events };
+  }
 
   function normalizedVector(raw) {
     if (!Array.isArray(raw) || !raw.length) return null;
@@ -163,6 +294,8 @@ export function createRetrievalModule(ctx) {
     ownerInterop = null,
     minEvidenceC = undefined,
     nowMs = Date.now(),
+    enableTwoHop = true,
+    _cragMeta = null,
   } = {}) {
     if (ctx.closed) return [];
     const lim = Math.min(20, Math.max(1, Number(limit) || 6));
@@ -301,7 +434,31 @@ export function createRetrievalModule(ctx) {
       if (!pool.has(r.id)) pool.set(r.id, r);
     }
 
-    const allCandidates = [...pool.values()];
+    // 显式时点/序次截断解析（如「截至第 N 次提交」「在第 N 次提交」）：
+    // 拉取精确目标 seq 行入池，并在非变更链查询下剔除晚于 cutoffSeq 的未来状态，杜绝未来状态污染历史时点查询。
+    const { cutoffSeq, isChangeHistory } = q ? parseQuerySeqCutoff(q) : { cutoffSeq: null, isChangeHistory: false };
+    if (cutoffSeq != null) {
+      try {
+        const seqKeyPat = `%#${cutoffSeq}`;
+        const seqDateEq = `seq:${cutoffSeq}`;
+        const exactSeqRows = db.prepare(`
+          SELECT * FROM memory_facts
+          WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
+            AND (scope IN (${placeholders})${crossScopeOwnerPlain})
+            AND (event_date = ? OR fact_key LIKE ?)
+          LIMIT 20
+        `).all(...scopes, ...crossOwnerArgs, seqDateEq, seqKeyPat);
+        for (const r of exactSeqRows) {
+          if (!pool.has(r.id)) pool.set(r.id, r);
+        }
+      } catch {}
+    }
+
+    const allCandidates = [...pool.values()].filter((r) => {
+      if (cutoffSeq == null || isChangeHistory) return true;
+      const rSeq = extractRowSeq(r);
+      return rSeq == null || rSeq <= cutoffSeq;
+    });
     if (!allCandidates.length) return [];
 
     const evalNow = Number(nowMs) || Date.now();
@@ -330,16 +487,74 @@ export function createRetrievalModule(ctx) {
       );
     }
 
-    // 2. 猫的记忆「证据门槛只卡 C」：门槛仅校验稀有词证据饱和度 evidenceC，淡忘系数只参与过槛后的最终排序
+    // 2. 猫的记忆「证据门槛只卡 C」+ CRAG-lite 实体共现拒答
     const effMinC = Number.isFinite(Number(minEvidenceC))
       ? Math.max(0, Number(minEvidenceC))
       : (includeNoInject ? DEFAULT_EXPLICIT_LOOKUP_MIN_EVIDENCE_C : DEFAULT_AUTO_INJECT_MIN_EVIDENCE_C);
+    const cragMeta = (_cragMeta && typeof _cragMeta === 'object') ? _cragMeta : {};
     const bm25Ranked = rankByBm25(aliveCandidates, q, {
       getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`,
+      getDocumentKey: getFactDocKey,
       minScore: 0.05,
       minEvidenceC: effMinC,
+      cragMeta,
     });
     const bm25Hits = bm25Ranked.map((x) => x.item);
+
+    // 3. 轻量化 2-Hop 桥接跳查（从 Hop-1 Top-3 抽出别名/映射/CamelCase 实体做第二跳补充，耗时 <2ms）
+    let twoHopHits = [];
+    if (enableTwoHop && !cragMeta.abstained && bm25Hits.length > 0) {
+      const bridges = extractBridgeEntities(q, bm25Hits.slice(0, 3), scopes);
+      if (bridges.length > 0) {
+        const hopPool = new Map();
+        const hopQuoted = bridges.map((t) => `"${t.replace(/"/g, '')}"`).join(' OR ');
+        try {
+          const hopSeg = db.prepare(`
+            SELECT f.* FROM memory_facts f
+            JOIN memory_facts_seg_fts seg ON f.id = seg.rowid
+            WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
+              AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
+            LIMIT 30
+          `).all(hopQuoted, ...scopes, ...crossOwnerArgs);
+          for (const r of hopSeg) hopPool.set(r.id, r);
+        } catch {}
+        try {
+          const likeSql = bridges.map(() => "(content LIKE ? ESCAPE '\\' OR fact_key LIKE ? ESCAPE '\\')").join(' OR ');
+          const likeArgs = [];
+          for (const b of bridges) {
+            const p = `%${b.replace(/[\\%_]/g, '\\$&')}%`;
+            likeArgs.push(p, p);
+          }
+          const hopLike = db.prepare(`
+            SELECT * FROM memory_facts
+            WHERE archived = 0 AND ${noInjectClausePlain} AND ${visClausePlain}
+              AND (scope IN (${placeholders})${crossScopeOwnerPlain})
+              AND (${likeSql})
+            LIMIT 30
+          `).all(...scopes, ...crossOwnerArgs, ...likeArgs);
+          for (const r of hopLike) if (!hopPool.has(r.id)) hopPool.set(r.id, r);
+        } catch {}
+        const hop1TopIds = new Set(bm25Hits.slice(0, 2).map((r) => r.id));
+        const hopAlive = [...hopPool.values()].filter((r) => {
+          if (hop1TopIds.has(r.id)) return false;
+          if (factDecay(r) <= 0) return false;
+          if (cutoffSeq != null && !isChangeHistory) {
+            const rSeq = extractRowSeq(r);
+            if (rSeq != null && rSeq > cutoffSeq) return false;
+          }
+          return true;
+        });
+        if (hopAlive.length > 0) {
+          const hopQuery = `${bridges.join(' ')} ${q}`;
+          twoHopHits = rankByBm25(hopAlive, hopQuery, {
+            getText: (r) => `${r.fact_key ? `${r.fact_key} ` : ''}${r.content}`,
+            getDocumentKey: getFactDocKey,
+            minScore: 0.05,
+            minEvidenceC: 0.15,
+          }).slice(0, 4).map((x) => x.item);
+        }
+      }
+    }
 
     // 主动按需检索（includeNoInject=true）只返回真正命中证据的记忆，不夹带无关置顶；自动注入保留 ★5 核心置顶常驻
     const pinnedCore = includeNoInject
@@ -348,7 +563,7 @@ export function createRetrievalModule(ctx) {
         .filter((r) => Number(r.importance) >= 5 && (isPrivate || !cleanOwner || !r.owner_uid || String(r.owner_uid) === cleanOwner))
         .sort((a, b) => (Number(b.updated_at) || 0) - (Number(a.updated_at) || 0));
 
-    if (bm25Hits.length === 0 && pinnedCore.length === 0) {
+    if (bm25Hits.length === 0 && twoHopHits.length === 0 && pinnedCore.length === 0) {
       return [];
     }
 
@@ -361,6 +576,9 @@ export function createRetrievalModule(ctx) {
       );
       // 重要度/新鲜度仅作温和并列破平（weight=0.12），避免低相关新记忆仅凭时间戳反超 BM25 精确符号 Top1
       rrfChannels.push({ items: hitImportanceOrder, weight: 0.12 });
+    }
+    if (twoHopHits.length > 0) {
+      rrfChannels.push({ items: twoHopHits, weight: 0.85 });
     }
     if (pinnedCore.length > 0) {
       rrfChannels.push({ items: pinnedCore, weight: 0.55 });
@@ -651,6 +869,7 @@ export function createRetrievalModule(ctx) {
     // 将远端请求的等待与同步文本检索重叠，超时预算从请求启动计算。
     let timer;
     let textHits;
+    const cragMeta = {};
     try {
       let embedding;
       if (!queryVec) {
@@ -672,10 +891,18 @@ export function createRetrievalModule(ctx) {
         await Promise.race([embedding, ioTurn]);
         if (ctx.closed) return [];
       }
-      textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop });
+      textHits = recall({ scope, query: q, limit: poolSize, includeDm, includeNoInject, ownerUid, ownerInterop, _cragMeta: cragMeta });
       if (embedding) queryVec = await embedding;
     } finally {
       if (timer) clearTimeout(timer);
+    }
+    // CRAG-lite 跨实体错归/虚构专有锚点硬拦截：不再让单实体向量相似度覆盖已判定的错归拒答
+    if (cragMeta.abstained) {
+      if (timing) {
+        timing.cragAbstained = cragMeta.reason || 'crag_abstain';
+        timing.vectorAdmitted = false;
+      }
+      return [];
     }
     if (!Array.isArray(queryVec) || queryVec.length === 0) {
       return textHits.slice(0, lim);
@@ -810,10 +1037,18 @@ export function createRetrievalModule(ctx) {
       nowMs,
       { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
     );
+    const { cutoffSeq, isChangeHistory } = parseQuerySeqCutoff(q);
     const queryHasNeg = hasNegationCue(q);
     const vecRanked = vectorAdmitted
       ? [...candidateMap.values()]
-        .filter((r) => (vecScoreMap.get(r.id) || 0) >= rowFloor)
+        .filter((r) => {
+          if ((vecScoreMap.get(r.id) || 0) < rowFloor) return false;
+          if (cutoffSeq != null && !isChangeHistory) {
+            const rSeq = extractRowSeq(r);
+            if (rSeq != null && rSeq > cutoffSeq) return false;
+          }
+          return true;
+        })
         .sort((a, b) => {
           const sa = (vecScoreMap.get(a.id) || 0) * (queryHasNeg ? (hasNegationCue(a.content) ? 1.08 : 0.94) : 1);
           const sb = (vecScoreMap.get(b.id) || 0) * (queryHasNeg ? (hasNegationCue(b.content) ? 1.08 : 0.94) : 1);
@@ -1151,6 +1386,7 @@ export function createRetrievalModule(ctx) {
     recall,
     explainRecall,
     recallAsync,
+    openVerbatim,
     renderProfileHint,
     buildPromptInjection,
     listRecentRecalls,

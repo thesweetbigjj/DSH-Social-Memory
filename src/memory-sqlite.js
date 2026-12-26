@@ -148,6 +148,7 @@ export function createSqliteMemoryEngine({
     flushBacklog: sleepMod.flushBacklog,
     recall: retrievalMod.recall,
     recallAsync: retrievalMod.recallAsync,
+    openVerbatim: retrievalMod.openVerbatim,
     touchRecalledFacts: factsMod.touchRecalledFacts,
     getFirstOwnerAt: () => identityMod.resolveFirstOwnerAt(identityMod.resolveOwnerQq()),
     explainRecall: retrievalMod.explainRecall,

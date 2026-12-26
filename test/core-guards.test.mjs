@@ -618,3 +618,69 @@ test('T10: 精确复合符号优先、否定约束极性对齐与多锚点 OOV �
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T11: 长文档无损存储与 openVerbatim、英文词干、2-Hop 桥接、时点截断与 CRAG-lite 错归拒答', async () => {
+  const dir = makeTempDir();
+  const engine = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => '10000001' });
+  try {
+    // 1) 长文档无损整段写入（>500 字）+ openVerbatim 指针回读
+    const longBody = ('LongMemEval (2410.10813v2) benchmark overview: ' + 'detailed dialogue session record about camping and hobbies in Seattle. '.repeat(22)).trim();
+    assert.ok(longBody.length > 1200);
+    const longRes = engine.addFact({ scope: 'group:400003', kind: 'document', category: 'doc', content: longBody, importance: 3 });
+    assert.ok(longRes.ok && longRes.id > 0, 'kind=document 长文档应允许 >500 字整段入库');
+    const verbatim = engine.openVerbatim({ factIds: [longRes.id] });
+    assert.equal(verbatim.ok, true);
+    assert.equal(verbatim.facts.length, 1);
+    assert.equal(verbatim.facts[0].content, longBody, 'openVerbatim 必须零截断返回完整原文');
+
+    // 2) 英文词干归一：camped / hobby 命中 camping / hobbies
+    const stemHits = engine.recall({ scope: 'group:400003', query: 'What hobby camped Seattle?', limit: 5, includeNoInject: true });
+    assert.ok(stemHits.some((h) => h.id === longRes.id), '英文轻词干应让 hobby/camped 稳定命中 hobbies/camping');
+
+    // 3) 2-Hop 桥接跳查：代号「星澜网关」 -> PulseGateway -> 1200 QPS
+    engine.addFact({ scope: 'group:400003', category: '映射', content: '内部代号「星澜网关」对应后端组件 PulseGateway，负责入口鉴权。', importance: 3 });
+    engine.addFact({ scope: 'group:400003', category: '参数', content: 'PulseGateway 生产环境接口限流阈值设定为 1200 QPS。', importance: 3 });
+    const hopHits = engine.recall({ scope: 'group:400003', query: '代号“星澜网关”的接口限流阈值是多少？', limit: 5, includeNoInject: true });
+    assert.ok(hopHits.some((h) => h.content.includes('1200 QPS')), `2-Hop 应经由 PulseGateway 召回限流阈值，实际=${hopHits.map((x) => x.content).join(' | ')}`);
+
+    // 4) 显式时点/序次截断：截至第 2 次提交绝不能被第 3 次提交覆盖
+    engine.addFact({ scope: 'group:400004', category: '状态', factKey: 'docA#1', eventDate: 'seq:1', content: '第1次提交：网关端口首次确立为 8080。', importance: 3 });
+    engine.addFact({ scope: 'group:400004', category: '状态', factKey: 'docA#2', eventDate: 'seq:2', content: '第2次提交：网关端口调整为 7310。', importance: 3 });
+    engine.addFact({ scope: 'group:400004', category: '状态', factKey: 'docA#3', eventDate: 'seq:3', content: '第3次提交：网关端口调整为 9000。', importance: 3 });
+    const seqHits = engine.recall({ scope: 'group:400004', query: '截至第 2 次提交，网关端口是多少？', limit: 5, includeNoInject: true });
+    assert.ok(seqHits.some((h) => h.content.includes('7310')), '时点查询应命中第 2 次提交 7310');
+    assert.ok(!seqHits.some((h) => h.content.includes('9000')), '截至第 2 次提交绝不能混入未来第 3 次提交 9000');
+
+    // 5) CRAG-lite 跨实体错归 & 虚构专有锚点拒答（纯词法与混合均应严格返回 []）
+    const paperScope = 'group:400005';
+    const pDocs = [
+      '[Paper: LongMemEval (2410.10813v2)] Section 1 Introduction to LongMemEval benchmark.',
+      '[Paper: LongMemEval (2410.10813v2)] Section 2 Evaluation metrics for chat memory.',
+      '[Paper: LongMemEval (2410.10813v2)] Section 3 Ablation results on LongMemEval.',
+      '[Paper: HippoRAG (2405.14831v2)] Uses OpenIE knowledge graph and Personalized PageRank (PPR) teleportation.',
+      '[Paper: HippoRAG (2405.14831v2)] Reports Recall@5 on MuSiQue and HotpotQA using IRCoT.',
+    ];
+    for (const txt of pDocs) {
+      const r = engine.addFact({ scope: paperScope, kind: 'document', content: txt, importance: 3 });
+      engine.upsertFactEmbedding({ factId: r.id, model: 'mock', vector: [0.9, 0.1, 0, 0] });
+    }
+    const misAttrLex = engine.recall({
+      scope: paperScope,
+      query: 'In LongMemEval (2410.10813v2), what Personalized PageRank (PPR) factor is used over OpenIE triples?',
+      limit: 5,
+      includeNoInject: true,
+    });
+    const misAttrHyb = await engine.recallAsync({
+      scope: paperScope,
+      query: 'In LongMemEval (2410.10813v2), what accuracy did QuantumEcho-70B achieve?',
+      limit: 5,
+      includeNoInject: true,
+      embedFn: async () => [0.9, 0.1, 0, 0],
+    });
+    assert.equal(misAttrLex.length, 0, `跨论文张冠李戴查询应触发 CRAG-lite 零共现拒答，实际=${misAttrLex.length}`);
+    assert.equal(misAttrHyb.length, 0, `真实体+虚构模型名查询在混合模式也应触发 CRAG-lite 拒答，实际=${misAttrHyb.length}`);
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

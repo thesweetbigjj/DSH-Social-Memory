@@ -51,12 +51,87 @@ export function hasNegationCue(text) {
   return NEGATION_CUE_RE.test(String(text ?? ''));
 }
 
+const COMMON_ACRONYM_SKIP = new Set(['THE', 'AND', 'FOR', 'NOT', 'YOU', 'ARE', 'WAS', 'HAS', 'HAD', 'ALL', 'ONE', 'TWO', 'HOW', 'WHY', 'WHO', 'CAN', 'MAY', 'NEW', 'OLD', 'TOP', 'MAX', 'MIN', 'YES', 'GET', 'SET', 'ADD', 'USE', 'RUN', 'LLM', 'NLP', 'API', 'URL', 'PDF', 'CSV', 'FAQ', 'USD', 'RMB', 'UTC', 'GMT', 'JSON', 'HTML', 'HTTP']);
+
+/**
+ * 从保留原始大小写的文本中提取高特异性专有实体锚点（CRAG-lite 实体共现与错归拦截用）：
+ * 仅收录复合技术符号（2410.10813v2 / QuantumEcho-70B / v2.6.1）、字母数字混合标识（B200 / ColBERTv2 / 2WikiMultiHopQA）、
+ * 驼峰专有名词（LongMemEval / PageRank / OpenIE / MuSiQue / PulseGateway / PostgreSQL）、
+ * 下划线标识符（echo_words / journal_mode）与 3+ 位全大写缩写（PPR / FDA / IRCoT）。
+ * 绝不收录普通英文首字母大写词（如 John / Seattle / What / In），防止日常英文会话误拒答。
+ */
+export function extractStrictProperAnchors(rawText) {
+  const s = String(rawText ?? '');
+  const out = new Set();
+  if (!s) return out;
+  // 1) 复合技术符号（含 . / - / :）：普通英文连字符形容词（如 long-term / time-aware / real-time）不算专有实体锚点，
+  //    仅当含数字、点/冒号/斜杠、下划线、内部驼峰或全大写缩写段时才收录（如 2410.10813v2 / QuantumEcho-70B / GPT-4o / OpenIE-KG）
+  const syms = s.match(/[A-Za-z0-9_]+(?:[.\-:/][A-Za-z0-9_]+)+/g) || [];
+  for (const sym of syms) {
+    const low = sym.toLowerCase();
+    if (low.length < 3 || /^\d+\.\d+$/.test(low) || STOPWORDS.has(low)) continue;
+    const isPlainHyphenWords = /^[A-Za-z]+(?:-[A-Za-z]+)+$/.test(sym)
+      && !/[a-z][A-Z]/.test(sym)
+      && !/(?:^|-)[A-Z]{2,}(?:-|$)/.test(sym);
+    if (isPlainHyphenWords) continue;
+    out.add(low);
+  }
+  // 2) 单个词元级检查：下划线 / 字母数字混合 / 驼峰 / 全大写缩写
+  const words = s.match(/[A-Za-z0-9_]{2,}/g) || [];
+  for (const w of words) {
+    const low = w.toLowerCase();
+    if (STOPWORDS.has(low)) continue;
+    const coveredBySym = [...out].some((sym) => sym !== low && sym.includes(low));
+    if (coveredBySym) continue;
+    const hasUnderscore = w.includes('_') && /[A-Za-z]/.test(w);
+    const hasAlphaNumMix = /[A-Za-z]/.test(w) && /\d/.test(w) && w.length >= 3;
+    const hasInternalUpper = w.length >= 4 && /[a-z]/.test(w) && /[A-Z]/.test(w.slice(1));
+    const isAllCapsAcronym = w.length >= 3 && /^[A-Z]{3,}$/.test(w) && !COMMON_ACRONYM_SKIP.has(w);
+    if (hasUnderscore || hasAlphaNumMix || hasInternalUpper || isAllCapsAcronym) {
+      out.add(low);
+    }
+  }
+  return out;
+}
+
 function isAsciiAnchorToken(tok) {
   if (!tok || !/^[a-z0-9_.\-:/]+$/.test(tok)) return false;
   if (STOPWORDS.has(tok)) return false;
   if (/^\d+$/.test(tok)) return tok.length >= 3; // 端口/错误码如 3002/8080/4091 算锚点，10/12 不算
   if (/[_.\-:/]/.test(tok) || (/[a-z]/.test(tok) && /\d/.test(tok))) return true;
   return tok.length >= 3;
+}
+
+/**
+ * 零依赖轻量英文词干归一（仅作用于纯小写英文实词，绝不改写技术符号/版本号/下划线标识符）：
+ * 让 moving↔moved、hobbies↔hobby、camping↔camped、painted↔painting 在 BM25/FTS5 中稳定对齐。
+ */
+export function stemEnglishWord(word) {
+  const w = String(word || '').toLowerCase();
+  if (w.length < 4 || !/^[a-z]+$/.test(w) || STOPWORDS.has(w)) return '';
+  let stem = w;
+  if (stem.length > 4 && stem.endsWith('ies')) {
+    stem = `${stem.slice(0, -3)}y`;
+  } else if (stem.length > 5 && /(?:ches|shes|xes|zes|ses)$/.test(stem)) {
+    stem = stem.slice(0, -2);
+  } else if (stem.length > 4 && stem.endsWith('s') && !/(?:ss|us|is|os)$/.test(stem)) {
+    stem = stem.slice(0, -1);
+  }
+  if (stem.length > 5 && stem.endsWith('ing')) {
+    stem = stem.slice(0, -3);
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2] && !/[lsz]$/.test(stem)) {
+      stem = stem.slice(0, -1);
+    }
+  } else if (stem.length > 4 && stem.endsWith('ed')) {
+    stem = stem.slice(0, -2);
+    if (stem.length >= 3 && stem[stem.length - 1] === stem[stem.length - 2] && !/[lsz]$/.test(stem)) {
+      stem = stem.slice(0, -1);
+    }
+  } else if (stem.length > 5 && stem.endsWith('ly')) {
+    stem = stem.slice(0, -2);
+  }
+  if (stem.length >= 3 && stem !== w && !STOPWORDS.has(stem)) return stem;
+  return '';
 }
 
 const CHITCHAT_STRIP_RE = /\[CQ:[^\]]*\]|@\S+|[\s\p{P}\p{S}~～]+/gu;
@@ -110,6 +185,14 @@ export function tokenizeDetailed(text) {
         // 若 w 只是某个完整复合符号（如 v2.6.1 中的 v2）的子片段，不将其单独提升为 anchor，避免 v2.5.0 伪命中 v2.6.1
         const coveredBySymbol = [...symbolTokens].some((s) => s !== w && s.includes(w));
         if (!coveredBySymbol && isAsciiAnchorToken(w)) anchorTokens.add(w);
+        // 附加英文轻量词干（仅补充召回，不污染精确 anchorTokens）
+        if (!coveredBySymbol) {
+          const stem = stemEnglishWord(w);
+          if (stem && !wordTokens.has(stem)) {
+            tokens.push(stem);
+            wordTokens.add(stem);
+          }
+        }
       }
     }
   }
@@ -212,7 +295,7 @@ export function computeEvidenceSaturation(evidenceRaw, k = 1.15) {
 const documentStats = new WeakMap();
 
 function bm25Document(text, key) {
-  const cacheable = key && typeof key === 'object' && typeof text === 'string' && text.length <= 2048;
+  const cacheable = key && typeof key === 'object' && typeof text === 'string' && text.length <= 4500;
   if (cacheable) {
     const hit = documentStats.get(key);
     if (hit && hit.text === text) return hit;
@@ -259,6 +342,8 @@ export function rankByBm25(items, queryText, opts = {}) {
   const queryHasNegation = hasNegationCue(queryText);
   const queryAnchors = [...qDetail.anchorTokens];
   const queryWordList = [...qDetail.wordTokens];
+  const strictAnchors = [...extractStrictProperAnchors(queryText)];
+  const cragMeta = opts.cragMeta && typeof opts.cragMeta === 'object' ? opts.cragMeta : null;
 
   const nDocs = list.length;
   // 虚拟语料平滑底数：防止小记忆池（如刚开始只有 1~3 条记忆）把唯一命中的专有名词压成低 IDF
@@ -269,14 +354,103 @@ export function rankByBm25(items, queryText, opts = {}) {
 
   const df = new Map();
   for (const t of uniqueQ) df.set(t, 0);
+  const strictDf = new Map();
+  for (const sa of strictAnchors) strictDf.set(sa, 0);
 
   for (let i = 0; i < nDocs; i += 1) {
-    const dd = bm25Document(getText(list[i]), getDocumentKey?.(list[i]));
+    const rawDocText = getText(list[i]);
+    const dd = bm25Document(rawDocText, getDocumentKey?.(list[i]));
     docDetails[i] = dd;
     totalDl += dd.length;
     const tfMap = dd.tf;
     for (const qt of uniqueQ) {
       if (tfMap.has(qt)) df.set(qt, (df.get(qt) || 0) + 1);
+    }
+    if (strictAnchors.length > 0) {
+      const lowDoc = rawDocText.toLowerCase();
+      let docStrictHits = 0;
+      for (const sa of strictAnchors) {
+        if (tfMap.has(sa) || lowDoc.includes(sa)) {
+          strictDf.set(sa, (strictDf.get(sa) || 0) + 1);
+          docStrictHits += 1;
+        }
+      }
+      dd._strictHitCount = docStrictHits;
+    }
+  }
+
+  // CRAG-lite 实体共现与错归拒答门控（零 LLM）：
+  // 当查询明确锚定一个多文档主体实体（df >= 3 且非全库通词 df < nDocs）时：
+  // 1) 真实体 + 虚构专有锚点：存在全库 OOV（df=0）的强专有锚点 ⇒ 直接诚实拒答；
+  // 2) 跨实体张冠李戴（强专有锚点零共现）：查询中另一强专有锚点虽存在于库中，但在全库从未与该主体共现于同一文档 ⇒ 直接诚实拒答；
+  // 3) 跨实体张冠李戴（稀缺术语全集零共现）：查询中存在 >=2 个高特异稀缺实词（len>=6，1<=df<=25%），
+  //    全部只出现在其他实体文档中、从未与该主体共现过一次 ⇒ 直接诚实拒答。
+  if (minEvidenceC > 0 && nDocs >= 5 && strictAnchors.length >= 1) {
+    const oovStrict = strictAnchors.filter((sa) => (strictDf.get(sa) || 0) === 0);
+    const presentStrict = strictAnchors.filter((sa) => (strictDf.get(sa) || 0) > 0);
+    const broadSubjects = presentStrict.filter((sa) => {
+      const c = strictDf.get(sa) || 0;
+      return c >= 3 && c < nDocs;
+    });
+
+    if (strictAnchors.length >= 2 && oovStrict.length > 0 && broadSubjects.length > 0) {
+      if (cragMeta) {
+        cragMeta.abstained = true;
+        cragMeta.reason = 'strict_anchor_oov_contradiction';
+        cragMeta.oovStrict = oovStrict;
+      }
+      return [];
+    }
+    if (broadSubjects.length > 0 && presentStrict.length >= 2) {
+      for (const subj of broadSubjects) {
+        const otherAnchors = presentStrict.filter((sa) => sa !== subj);
+        const disjointAnchors = otherAnchors.filter((oa) => {
+          return !docDetails.some((dd, idx) => {
+            if ((dd._strictHitCount || 0) < 2) return false;
+            const lowDoc = getText(list[idx]).toLowerCase();
+            const hasSubj = dd.tf.has(subj) || lowDoc.includes(subj);
+            if (!hasSubj) return false;
+            return dd.tf.has(oa) || lowDoc.includes(oa);
+          });
+        });
+        if (disjointAnchors.length > 0) {
+          if (cragMeta) {
+            cragMeta.abstained = true;
+            cragMeta.reason = 'cross_entity_zero_cooccurrence';
+            cragMeta.primarySubject = subj;
+            cragMeta.disjointAnchors = disjointAnchors;
+          }
+          return [];
+        }
+      }
+    }
+    if (broadSubjects.length > 0) {
+      const rareCap = Math.max(4, Math.floor(nDocs * 0.25));
+      const strictSet = new Set(strictAnchors);
+      const rareWords = queryWordList.filter((w) => {
+        if (w.length < 6 || strictSet.has(w) || STOPWORDS.has(w)) return false;
+        const c = df.get(w) || 0;
+        return c >= 1 && c <= rareCap;
+      });
+      if (rareWords.length >= 2) {
+        const primarySubj = [...broadSubjects].sort((a, b) => (strictDf.get(a) || 0) - (strictDf.get(b) || 0))[0];
+        const disjointRare = rareWords.filter((rw) => {
+          return !docDetails.some((dd, idx) => {
+            if (!dd.tf.has(rw)) return false;
+            const lowDoc = getText(list[idx]).toLowerCase();
+            return dd.tf.has(primarySubj) || lowDoc.includes(primarySubj);
+          });
+        });
+        if (disjointRare.length >= 2 && disjointRare.length === rareWords.length) {
+          if (cragMeta) {
+            cragMeta.abstained = true;
+            cragMeta.reason = 'cross_entity_rare_terms_zero_cooccurrence';
+            cragMeta.primarySubject = primarySubj;
+            cragMeta.disjointRare = disjointRare;
+          }
+          return [];
+        }
+      }
     }
   }
 
