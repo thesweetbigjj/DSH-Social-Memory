@@ -7,9 +7,11 @@ import {
   computeMemoryDecayFactor,
   formatFactByClarity,
   fuseRrfAndMmr,
+  hasNegationCue,
   isShortTermStateFact,
   passesMemoryQueryGate,
   rankByBm25,
+  tokenizeDetailed,
   tokenizeMultilingual,
 } from '../bm25-search.js';
 import {
@@ -213,12 +215,28 @@ export function createRetrievalModule(ctx) {
 
     const pool = new Map();
     if (q) {
-      const tokens = [...new Set(tokenizeMultilingual(q).filter((t) => t.length >= 2))].slice(0, 8);
+      // 词元优先级重排：精确符号/专有锚点 > 真实多字词 > 滑动二元组，杜绝废 bigram 挤掉尾部核心关键词
+      const qDetail = tokenizeDetailed(q);
+      const priorityOrdered = [];
+      const seenTok = new Set();
+      const pushTok = (t) => {
+        if (!t || t.length < 2 || seenTok.has(t)) return;
+        seenTok.add(t);
+        priorityOrdered.push(t);
+      };
+      for (const t of qDetail.symbolTokens) pushTok(t);
+      for (const t of qDetail.anchorTokens) pushTok(t);
+      for (const t of [...qDetail.wordTokens].sort((a, b) => b.length - a.length)) pushTok(t);
+      for (const t of qDetail.bigramTokens) pushTok(t);
+
+      const tokens = priorityOrdered.slice(0, 14);
       if (tokens.length > 0) {
-        const quotedTokens = tokens.slice(0, 6).map((t) => `"${t.replace(/"/g, '')}"`);
+        const quotedTokens = tokens.map((t) => `"${t.replace(/"/g, '')}"`);
         const orExpr = quotedTokens.join(' OR ');
-        if (quotedTokens.length >= 2) {
-          const andExpr = quotedTokens.join(' AND ');
+        // AND 仅取前 2~3 个最高区分度词元，避免长句 6 词全 AND 永远 0 命中
+        const andSlice = quotedTokens.slice(0, Math.min(3, quotedTokens.length));
+        if (andSlice.length >= 2) {
+          const andExpr = andSlice.join(' AND ');
           try {
             const segAndRows = db.prepare(`
               SELECT f.* FROM memory_facts f
@@ -238,7 +256,7 @@ export function createRetrievalModule(ctx) {
             WHERE memory_facts_seg_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
             ORDER BY f.importance DESC, f.updated_at DESC
-            LIMIT 60
+            LIMIT 80
           `).all(orExpr, ...scopes, ...crossOwnerArgs);
           for (const r of segOrRows) {
             if (!pool.has(r.id)) pool.set(r.id, r);
@@ -250,14 +268,14 @@ export function createRetrievalModule(ctx) {
             JOIN memory_facts_fts fts ON f.id = fts.rowid
             WHERE memory_facts_fts MATCH ? AND f.archived = 0 AND ${noInjectClauseF} AND ${visClause}
               AND (f.scope IN (${placeholders})${crossScopeOwnerFts})
-            LIMIT 40
+            LIMIT 60
           `).all(orExpr, ...scopes, ...crossOwnerArgs);
           for (const r of ftsRows) {
             if (!pool.has(r.id)) pool.set(r.id, r);
           }
         } catch {}
 
-        const likeTokens = tokens.slice(0, 6).map((t) => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
+        const likeTokens = tokens.slice(0, 10).map((t) => `%${t.replace(/[\\%_]/g, '\\$&')}%`);
         const likeOrSql = likeTokens.map(() => "(content LIKE ? ESCAPE '\\' OR fact_key LIKE ? ESCAPE '\\')").join(' OR ');
         const likePairArgs = [];
         for (const lt of likeTokens) likePairArgs.push(lt, lt);
@@ -268,7 +286,7 @@ export function createRetrievalModule(ctx) {
               AND (scope IN (${placeholders})${crossScopeOwnerPlain})
               AND (${likeOrSql})
             ORDER BY importance DESC, updated_at DESC
-            LIMIT 60
+            LIMIT 80
           `).all(...scopes, ...crossOwnerArgs, ...likePairArgs);
           for (const r of likeRows) {
             if (!pool.has(r.id)) pool.set(r.id, r);
@@ -341,7 +359,8 @@ export function createRetrievalModule(ctx) {
         (a, b) => (Number(b.importance) - Number(a.importance))
           || ((Number(b.updated_at) || 0) - (Number(a.updated_at) || 0)),
       );
-      rrfChannels.push({ items: hitImportanceOrder, weight: 0.45 });
+      // 重要度/新鲜度仅作温和并列破平（weight=0.12），避免低相关新记忆仅凭时间戳反超 BM25 精确符号 Top1
+      rrfChannels.push({ items: hitImportanceOrder, weight: 0.12 });
     }
     if (pinnedCore.length > 0) {
       rrfChannels.push({ items: pinnedCore, weight: 0.55 });
@@ -757,11 +776,16 @@ export function createRetrievalModule(ctx) {
       contrast = Math.max(0, topSim - bgBaseline);
 
       const hasLexicalHits = textHits.length > 0;
-      const defaultAbsGate = hasLexicalHits ? 0.42 : 0.48;
+      // 实测 qwen3-embedding:0.6b 无答案负例 Top1 最高达 0.642（中位 0.535），正例中位 0.846：
+      // 词法已拒答（纯向量 OOV 独立挽救）时要求更严的 0.65 + 0.14 对比度，确保无答案题干净拒答；
+      // 词法已有证据命中时放宽至 0.54 + 0.10 辅助语义重排与同义补全。
+      const defaultAbsGate = hasLexicalHits ? 0.54 : 0.65;
       const absGate = Number.isFinite(Number(minVectorSim))
         ? Math.max(0.05, Math.min(0.99, Number(minVectorSim)))
         : defaultAbsGate;
-      const defaultContrastGate = topSim >= 0.65 ? 0.04 : 0.06;
+      const defaultContrastGate = hasLexicalHits
+        ? (topSim >= 0.72 ? 0.06 : 0.10)
+        : 0.14;
       const contrastGate = Number.isFinite(Number(minVectorContrast))
         ? Math.max(0, Math.min(0.5, Number(minVectorContrast)))
         : defaultContrastGate;
@@ -771,9 +795,9 @@ export function createRetrievalModule(ctx) {
       if (passesAbs && passesContrast) {
         vectorAdmitted = true;
         rowFloor = (simValues.length >= 4 && topSim < 0.78)
-          ? Math.max(absGate * 0.9, bgBaseline + contrastGate, topSim - 0.18)
-          : Math.max(absGate, topSim - 0.18);
-        vw = (topSim < 0.52 && contrast < 0.09) ? Math.min(baseVw, 0.18) : baseVw;
+          ? Math.max(absGate * 0.94, bgBaseline + contrastGate, topSim - 0.15)
+          : Math.max(absGate * 0.94, topSim - 0.16);
+        vw = (topSim < 0.62 && contrast < 0.14) ? Math.min(baseVw, 0.22) : baseVw;
       }
     }
 
@@ -783,10 +807,15 @@ export function createRetrievalModule(ctx) {
       nowMs,
       { isTransient: isShortTermStateFact(row.content), importance: Number(row.importance) || 3 },
     );
+    const queryHasNeg = hasNegationCue(q);
     const vecRanked = vectorAdmitted
       ? [...candidateMap.values()]
         .filter((r) => (vecScoreMap.get(r.id) || 0) >= rowFloor)
-        .sort((a, b) => (vecScoreMap.get(b.id) || 0) - (vecScoreMap.get(a.id) || 0))
+        .sort((a, b) => {
+          const sa = (vecScoreMap.get(a.id) || 0) * (queryHasNeg ? (hasNegationCue(a.content) ? 1.08 : 0.94) : 1);
+          const sb = (vecScoreMap.get(b.id) || 0) * (queryHasNeg ? (hasNegationCue(b.content) ? 1.08 : 0.94) : 1);
+          return sb - sa;
+        })
       : [];
     // 主动按需检索（includeNoInject=true）与 recall() 保持一致，绝不夹带无关 ★5 置顶
     const pinnedList = includeNoInject

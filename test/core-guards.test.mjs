@@ -582,3 +582,39 @@ test('T9: 向量准入门控（抗向量悖论、窄锥无答案拒答、OOV 语
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T10: 精确复合符号优先、否定约束极性对齐与多锚点 OOV 词法拒答', () => {
+  const dir = makeTempDir();
+  const engine = createSqliteMemoryEngine({ stateDir: dir, getOwnerQq: () => '10000001' });
+  try {
+    const baseTs = Date.now() - 3600_000;
+    const seed = [
+      { content: '发布说明 v2.5.0：版本发布说明重点整理配置加载流程，完成常规迁移修复。', ts: baseTs + 10_000 },
+      { content: '发布说明 v2.6.1：修复向量分库双写漂移并收紧热更新回退判定。', ts: baseTs },
+      { content: '启动流程建议自动开启后台同步模块以加快预热速度。', ts: baseTs + 20_000 },
+      { content: '启动流程严禁不要自动开启后台同步模块，防止端口抢占与脏写。', ts: baseTs + 15_000 },
+      { content: '排查杂记：常规配置修改与系统状态记录保存在本地目录。', ts: baseTs + 25_000 },
+      { content: '集群巡检记录：网络抖动偶发导致连接超时，重试一次后恢复。', ts: baseTs + 30_000 },
+    ];
+    for (const s of seed) {
+      engine.addFact({ scope: 'group:400002', category: '技术', content: s.content, importance: 3, nowMs: s.ts });
+    }
+
+    // 1) 复合版本号符号 v2.6.1 必须压过更新时间戳的 v2.5.0 干扰项排第 1
+    const symHits = engine.recall({ scope: 'group:400002', query: '版本 v2.6.1 发布说明重点修复了什么？', limit: 5, includeNoInject: true });
+    assert.ok(symHits.length >= 1 && symHits[0].content.includes('v2.6.1'), `精确符号 v2.6.1 应排 Top1，实际=${symHits[0]?.content}`);
+
+    // 2) 否定约束查询必须优先命中同极性否定事实而非肯定陈述
+    const negHits = engine.recall({ scope: 'group:400002', query: '启动流程中不要自动开启后台同步模块的原因是什么？', limit: 5, includeNoInject: true });
+    assert.ok(negHits.length >= 1 && negHits[0].content.includes('严禁不要自动开启'), `否定约束应排 Top1，实际=${negHits[0]?.content}`);
+
+    // 3) 含多专有 OOV 锚点（Kafka / Rebalance、Terraform / DynamoDB）的无答案查询必须干净拒答返回 []
+    const oov1 = engine.recall({ scope: 'group:400002', query: 'Kafka 消费者组反复 Rebalance 的配置优化建议是什么？', limit: 5, includeNoInject: true });
+    const oov2 = engine.recall({ scope: 'group:400002', query: 'Terraform 状态锁 DynamoDB 残留记录怎么强制解锁？', limit: 5, includeNoInject: true });
+    assert.equal(oov1.length, 0, `OOV 多锚点查询 Kafka/Rebalance 应干净拒答，实际返回 ${oov1.length} 条`);
+    assert.equal(oov2.length, 0, `OOV 多锚点查询 Terraform/DynamoDB 应干净拒答，实际返回 ${oov2.length} 条`);
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

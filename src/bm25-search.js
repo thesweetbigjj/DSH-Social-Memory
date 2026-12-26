@@ -9,6 +9,7 @@
 import crypto from 'node:crypto';
 import { truncateText } from './md-to-plain.js';
 
+const ASCII_SYMBOL_RE = /[a-z0-9_]+(?:[.\-:/][a-z0-9_]+)+/g;
 const ASCII_WORD_RE = /[a-z0-9_]{2,}/g;
 const CJK_RUN_RE = /[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]+/g;
 
@@ -21,9 +22,29 @@ const STOPWORDS = new Set([
   '和', '与', '或', '就', '都', '也', '很', '啊', '呢', '吧', '吗', '哦',
   '哈', '呀', '啦', '呗', '嘛', '噢', '嗯', '唉', '喂', '嘿', '有', '没',
   '不', '要', '去', '来', '说', '看', '把', '被', '给', '让', '个', '人',
-  '什么', '怎么', '哪个', '哪里', '为什么', '一下', '一个', '一些', '今天', '现在',
+  '什么', '怎么', '怎么办', '如何', '怎样', '哪个', '哪里', '哪种', '哪类', '哪天',
+  '为什么', '多少', '一下', '一个', '一些', '今天', '现在', '目前', '当前', '请问',
   'the', 'and', 'for', 'with', 'that', 'this', 'from', 'are', 'was', 'have', 'not', 'you',
+  'what', 'when', 'where', 'which', 'how', 'why', 'does', 'did', 'can', 'will', 'about',
 ]);
+
+const NEGATION_BIGRAMS = new Set([
+  '不要', '不能', '不可', '不得', '不许', '不应', '不准', '绝不', '严禁', '禁止', '禁用', '切勿', '避免', '拒绝',
+]);
+
+export const NEGATION_CUE_RE = /(?:不要|不能|不可|不得|不许|不应|不准|不允许|绝不|严禁|禁止|禁用|切勿|避免|拒绝|never|do\s+not|don't|must\s+not|mustn't|cannot|can't|forbid|prohibit|disallow|\bban(?:ned)?\b)/i;
+
+export function hasNegationCue(text) {
+  return NEGATION_CUE_RE.test(String(text ?? ''));
+}
+
+function isAsciiAnchorToken(tok) {
+  if (!tok || !/^[a-z0-9_.\-:/]+$/.test(tok)) return false;
+  if (STOPWORDS.has(tok)) return false;
+  if (/^\d+$/.test(tok)) return tok.length >= 3; // 端口/错误码如 3002/8080/4091 算锚点，10/12 不算
+  if (/[_.\-:/]/.test(tok) || (/[a-z]/.test(tok) && /\d/.test(tok))) return true;
+  return tok.length >= 3;
+}
 
 const CHITCHAT_STRIP_RE = /\[CQ:[^\]]*\]|@\S+|[\s\p{P}\p{S}~～]+/gu;
 const PURE_REACTION_RE = /^(?:哈+|嘿+|嘻+|呜+|哇+|啊+|哦+|噢+|嗯+|诶+|欸+|草+|艹+|牛+|绝了|好家伙|笑死|笑哭|确实|附议|加一|\+1|6+|233+|hahaha+|haha+|lol+|lmao+|ok+|okay+|yes+|no+|hi+|hello+|hey+)+$/i;
@@ -48,16 +69,34 @@ export function tokenizeDetailed(text) {
   const low = String(text ?? '').toLowerCase().trim();
   const tokens = [];
   const wordTokens = new Set();
+  const symbolTokens = new Set();
+  const anchorTokens = new Set();
   const bigramTokens = new Set();
   const singleCharTokens = new Set();
-  if (!low) return { tokens, wordTokens, bigramTokens, singleCharTokens };
+  if (!low) return { tokens, wordTokens, symbolTokens, anchorTokens, bigramTokens, singleCharTokens };
+
+  // 1) 优先提取完整复合技术符号（如 v2.6.1、127.0.0.1、max-tasks-per-child、/api/context/vitals）
+  const symbolMatches = low.match(ASCII_SYMBOL_RE);
+  if (symbolMatches) {
+    for (const sym of symbolMatches) {
+      if (sym.length >= 3 && !STOPWORDS.has(sym)) {
+        tokens.push(sym);
+        wordTokens.add(sym);
+        symbolTokens.add(sym);
+        anchorTokens.add(sym);
+      }
+    }
+  }
 
   const asciiMatches = low.match(ASCII_WORD_RE);
   if (asciiMatches) {
     for (const w of asciiMatches) {
       if (!STOPWORDS.has(w)) {
-        tokens.push(w);
+        if (!symbolTokens.has(w)) tokens.push(w);
         wordTokens.add(w);
+        // 若 w 只是某个完整复合符号（如 v2.6.1 中的 v2）的子片段，不将其单独提升为 anchor，避免 v2.5.0 伪命中 v2.6.1
+        const coveredBySymbol = [...symbolTokens].some((s) => s !== w && s.includes(w));
+        if (!coveredBySymbol && isAsciiAnchorToken(w)) anchorTokens.add(w);
       }
     }
   }
@@ -89,21 +128,23 @@ export function tokenizeDetailed(text) {
         }
       }
 
-      // 滑动二元组兜底（保障「吃香菜 -> 香菜」「星穹铁道 -> 星穹」等复合词与未登录专有名词命中，绝不拆出裸单字）
+      // 滑动二元组兜底：仅保留非停用词二元词组（以及显式否定词如「不要/不能」），彻底杜绝「的原/因是/的配」虚高 IDF 噪声
       for (let i = 0; i < len - 1; i += 1) {
         const bg = run.slice(i, i + 2);
         if (STOPWORDS.has(bg)) continue;
-        if (!STOPWORDS.has(bg[0]) || !STOPWORDS.has(bg[1])) {
+        const isNegBg = NEGATION_BIGRAMS.has(bg);
+        if (isNegBg || (!STOPWORDS.has(bg[0]) && !STOPWORDS.has(bg[1]))) {
           if (!wordTokens.has(bg)) {
             tokens.push(bg);
-            bigramTokens.add(bg);
+            if (isNegBg) wordTokens.add(bg);
+            else bigramTokens.add(bg);
           }
         }
       }
     }
   }
 
-  return { tokens, wordTokens, bigramTokens, singleCharTokens };
+  return { tokens, wordTokens, symbolTokens, anchorTokens, bigramTokens, singleCharTokens };
 }
 
 /**
@@ -165,10 +206,10 @@ function bm25Document(text, key) {
   } else if (key && typeof key === 'object') {
     documentStats.delete(key);
   }
-  const { tokens, wordTokens } = tokenizeDetailed(text);
+  const { tokens, wordTokens, symbolTokens, anchorTokens } = tokenizeDetailed(text);
   const tf = new Map();
   for (const tok of tokens) tf.set(tok, (tf.get(tok) || 0) + 1);
-  const stats = { length: tokens.length, wordTokens, tf };
+  const stats = { length: tokens.length, wordTokens, symbolTokens, anchorTokens, hasNegation: hasNegationCue(text), tf };
   if (cacheable) documentStats.set(key, { ...stats, text });
   return stats;
 }
@@ -202,6 +243,9 @@ export function rankByBm25(items, queryText, opts = {}) {
   const qDetail = tokenizeDetailed(queryText);
   if (qDetail.tokens.length === 0) return [];
   const uniqueQ = [...new Set(qDetail.tokens)].slice(0, 64);
+  const queryHasNegation = hasNegationCue(queryText);
+  const queryAnchors = [...qDetail.anchorTokens];
+  const queryWordList = [...qDetail.wordTokens];
 
   const nDocs = list.length;
   // 虚拟语料平滑底数：防止小记忆池（如刚开始只有 1~3 条记忆）把唯一命中的专有名词压成低 IDF
@@ -242,23 +286,78 @@ export function rankByBm25(items, queryText, opts = {}) {
     let rawScore = 0;
     let evidenceRaw = 0;
     const matchedTerms = [];
+    const matchedMultiTerms = [];
+    let matchedWordHits = 0;
+    let matchedAnchorHits = 0;
 
     for (const [qt, termIdf] of idf.entries()) {
       const tf = tfMap.get(qt) || 0;
       if (tf <= 0) continue;
-      const denom = tf + k1 * (1 - b + b * (dl / avgDl));
-      rawScore += termIdf * ((tf * (k1 + 1)) / denom);
+      const isAnc = qDetail.anchorTokens.has(qt);
+      const isWord = qDetail.wordTokens.has(qt) || dd.wordTokens.has(qt);
+      const isSingle = [...qt].length <= 1;
       matchedTerms.push(qt);
+      if (!isSingle) matchedMultiTerms.push(qt);
+      if (isWord && !isSingle) matchedWordHits += 1;
+      if (isAnc) matchedAnchorHits += 1;
+    }
 
-      // 证据饱和度仅累计真实词级匹配权重（不被长句 query 长度稀释，单字词降权防泛动词误碰）
+    if (!matchedTerms.length) continue;
+
+    // BM25 与证据饱和度统一去重累算：若某个单字已经包含在命中的多字词/二元组中（如「端/口/端口」），不重复计分
+    for (const qt of matchedTerms) {
+      const isSingle = [...qt].length <= 1;
+      if (isSingle && matchedMultiTerms.some((mt) => mt.includes(qt))) continue;
+      const tf = tfMap.get(qt) || 0;
+      const termIdf = idf.get(qt) || 0;
+      const denom = tf + k1 * (1 - b + b * (dl / avgDl));
+      const isSym = qDetail.symbolTokens.has(qt) || dd.symbolTokens?.has(qt);
+      const isAnc = qDetail.anchorTokens.has(qt);
+      const isWord = qDetail.wordTokens.has(qt) || dd.wordTokens.has(qt);
+
+      // 精确技术符号/专有锚点加权，纯滑动二元组降权，杜绝废 bigram 压过精确符号
+      const bm25TermWeight = isSym ? 2.2 : (isAnc ? 1.65 : (isWord ? 1.0 : (isSingle ? 0.25 : 0.45)));
+      rawScore += termIdf * bm25TermWeight * ((tf * (k1 + 1)) / denom);
+
       const evIdf = evidenceIdf.get(qt) || termIdf;
-      let granularityWeight = 0.75;
-      if (qDetail.wordTokens.has(qt) || dd.wordTokens.has(qt)) {
-        granularityWeight = 1.0;
-      } else if ([...qt].length <= 1) {
-        granularityWeight = 0.22;
-      }
+      let granularityWeight = 0.45;
+      if (isSym) granularityWeight = 1.5;
+      else if (isAnc) granularityWeight = 1.25;
+      else if (isWord) granularityWeight = 1.0;
+      else if (isSingle) granularityWeight = 0.18;
       evidenceRaw += evIdf * granularityWeight;
+    }
+
+    // 专有符号/锚点完整度对齐：查询点名了精确符号（如 v2.6.1 / ECHO_VECTOR_STALE / ECONNREFUSED 3002）时，
+    // 全量命中锚点的文档显著优先于仅命中周边泛词的干扰文档
+    if (queryAnchors.length > 0) {
+      const anchorRatio = matchedAnchorHits / queryAnchors.length;
+      rawScore *= (0.45 + 1.15 * anchorRatio);
+    }
+
+    // 否定约束极性对齐：当查询显式询问否定/禁止约束时，优先同极性否定事实、压低同实体肯定陈述
+    if (queryHasNegation) {
+      rawScore *= dd.hasNegation ? 1.38 : 0.68;
+    }
+
+    // 多锚点查询精准过滤：若查询含明确符号/英文锚点（如 PostgreSQL / v2.6.1），但本条文档一个锚点也没碰中：
+    // - 含 >= 2 个专有锚点且 0 命中（nDocs >= 5）：明确跨主题，直接拒答；
+    // - 含 1 个专有锚点且 0 命中：要求实词覆盖 >= 30% 且命中 >= 2 实词（保留小库/多主题混合查询下的真实中文命中）。
+    const totalWordBasis = Math.max(1, queryWordList.length);
+    const matchedWordRatio = matchedWordHits / totalWordBasis;
+    if (minEvidenceC > 0 && queryAnchors.length > 0 && matchedAnchorHits === 0) {
+      if (matchedWordHits === 0 || (nDocs >= 5 && (queryAnchors.length >= 2 || matchedWordHits < 2 || matchedWordRatio < 0.30))) {
+        continue;
+      }
+    }
+    // 长中文查询低覆盖防误报：
+    // - 查询 >= 4 实词但连 1 个多字词都没命中（仅擦边单字），直接拒答；
+    // - 查询 >= 5 实词且 0 专有锚点命中、实词覆盖率 < 30% 且仅碰中 <= 2 个泛词（如长业务问句擦边「预算/流程」），直接拒答。
+    if (minEvidenceC > 0 && queryWordList.length >= 4 && matchedWordHits === 0 && matchedMultiTerms.length === 0) {
+      continue;
+    }
+    if (minEvidenceC > 0 && nDocs >= 5 && queryWordList.length >= 5 && matchedAnchorHits === 0 && matchedWordHits <= 2 && matchedWordRatio < 0.30) {
+      continue;
     }
 
     const score = Math.round((rawScore / norm) * 10000) / 10000;
