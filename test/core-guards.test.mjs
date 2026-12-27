@@ -817,3 +817,33 @@ test('T13: FTS5 BM25 全历史召回不截断老记忆 + 泛化排障严格拒�
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('T14: SQLite 定时健康维护（runMaintenance: wal_checkpoint TRUNCATE + PRAGMA quick_check + 统计追踪）', () => {
+  const dir = makeTempDir();
+  const engine = createSqliteMemoryEngine({
+    stateDir: dir,
+    getOwnerQq: () => '10000001',
+    maintenanceIntervalMs: 0,
+  });
+  try {
+    engine.addFact({
+      scope: 'global',
+      category: '维护测试',
+      content: '周期性 SQLite WAL 截断与完整性巡检护栏测试事实_MAINT_OK',
+      importance: 3,
+    });
+    const res = engine.runMaintenance({ checkpointMode: 'TRUNCATE', runQuickCheck: true });
+    assert.equal(res.ok, true, 'runMaintenance 应成功返回 ok=true');
+    assert.equal(res.quickCheckOk, true, 'PRAGMA quick_check 必须通过');
+    assert.equal(res.quickCheckResult, 'ok', 'quickCheckResult 必须为 ok');
+    assert.equal(res.checkpoint.mode, 'TRUNCATE', 'checkpoint 模式应为 TRUNCATE');
+
+    const stats = engine.getMaintenanceStats();
+    assert.equal(stats.totalRuns, 1, 'totalRuns 应累计为 1');
+    assert.equal(stats.lastQuickCheckOk, true, '统计中 lastQuickCheckOk 应为 true');
+    assert.equal(stats.lastError, null, '统计中 lastError 应为 null');
+  } finally {
+    engine.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

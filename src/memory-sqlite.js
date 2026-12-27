@@ -47,6 +47,7 @@ export function createSqliteMemoryEngine({
   getOwnerWechatId = null,
   getIdentityLinks = null,
   getMoodState = null,
+  maintenanceIntervalMs = 6 * 3600_000,
   log = () => {},
 } = {}) {
   fs.mkdirSync(stateDir, { recursive: true });
@@ -106,9 +107,83 @@ export function createSqliteMemoryEngine({
     else affectionMod.mergeOwnerAffectionNow();
   } catch {}
 
+  const maintenanceStats = {
+    lastRunAt: 0,
+    totalRuns: 0,
+    lastQuickCheckOk: null,
+    lastQuickCheckResult: null,
+    lastCheckpoint: null,
+    lastError: null,
+  };
+
+  function runMaintenance({ checkpointMode = 'TRUNCATE', runQuickCheck = true } = {}) {
+    if (ctx.closed) return { ok: false, skipped: true, reason: 'closed' };
+    const safeMode = /^(PASSIVE|FULL|RESTART|TRUNCATE)$/i.test(String(checkpointMode || ''))
+      ? String(checkpointMode).toUpperCase()
+      : 'TRUNCATE';
+    const now = Date.now();
+    try {
+      const cpRow = db.prepare(`PRAGMA wal_checkpoint(${safeMode})`).get() || {};
+      const cp = {
+        mode: safeMode,
+        busy: Number(cpRow.busy ?? 0),
+        log: Number(cpRow.log ?? 0),
+        checkpointed: Number(cpRow.checkpointed ?? 0),
+      };
+      let quickCheckOk = null;
+      let quickCheckResult = null;
+      if (runQuickCheck) {
+        const qcRow = db.prepare('PRAGMA quick_check').get() || {};
+        quickCheckResult = String(Object.values(qcRow)[0] ?? '').trim();
+        quickCheckOk = quickCheckResult.toLowerCase() === 'ok';
+      }
+      maintenanceStats.lastRunAt = now;
+      maintenanceStats.totalRuns += 1;
+      maintenanceStats.lastCheckpoint = cp;
+      maintenanceStats.lastQuickCheckOk = quickCheckOk;
+      maintenanceStats.lastQuickCheckResult = quickCheckResult;
+      maintenanceStats.lastError = null;
+      if (quickCheckOk === false) {
+        try { log(`[sqlite-maintenance] ⚠️ PRAGMA quick_check 异常: ${quickCheckResult}`); } catch {}
+      } else {
+        try { log(`[sqlite-maintenance] wal_checkpoint(${safeMode}) busy=${cp.busy} log=${cp.log} ckpt=${cp.checkpointed}${runQuickCheck ? ` quick_check=${quickCheckResult}` : ''}`); } catch {}
+      }
+      return { ok: quickCheckOk !== false, checkpoint: cp, quickCheckOk, quickCheckResult, ranAt: now };
+    } catch (err) {
+      const msg = String(err?.message || err);
+      maintenanceStats.lastRunAt = now;
+      maintenanceStats.lastError = msg;
+      try { log(`[sqlite-maintenance] 维护失败（已忽略，不影响运行）: ${msg}`); } catch {}
+      return { ok: false, error: msg, ranAt: now };
+    }
+  }
+
+  let maintenanceStartupTimer = null;
+  let maintenanceTimer = null;
+  const intervalMs = Number(maintenanceIntervalMs);
+  if (Number.isFinite(intervalMs) && intervalMs > 0) {
+    maintenanceStartupTimer = setTimeout(() => {
+      maintenanceStartupTimer = null;
+      runMaintenance({ checkpointMode: 'TRUNCATE', runQuickCheck: true });
+    }, 30_000);
+    maintenanceStartupTimer.unref?.();
+    maintenanceTimer = setInterval(() => {
+      runMaintenance({ checkpointMode: 'TRUNCATE', runQuickCheck: true });
+    }, intervalMs);
+    maintenanceTimer.unref?.();
+  }
+
   function close() {
     if (ctx.closed) return;
     ctx.closed = true;
+    if (maintenanceStartupTimer) {
+      clearTimeout(maintenanceStartupTimer);
+      maintenanceStartupTimer = null;
+    }
+    if (maintenanceTimer) {
+      clearInterval(maintenanceTimer);
+      maintenanceTimer = null;
+    }
     for (const cache of Object.values(ctx.caches)) cache.clear();
     try { db.close(); } catch {}
   }
@@ -184,6 +259,8 @@ export function createSqliteMemoryEngine({
     backfillFromSocialV2: analyticsMod.backfillFromSocialV2,
     getOverview: analyticsMod.getOverview,
     listUnconsolidatedProfiles: profilesMod.listUnconsolidatedProfiles,
+    runMaintenance,
+    getMaintenanceStats: () => ({ ...maintenanceStats }),
     close,
   };
 }
